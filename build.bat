@@ -72,6 +72,21 @@ if errorlevel 1 (
     popd
     exit /b 1
 )
+
+rem ALE belt geometry and its numeric reference dynamics (src\belt): closed
+rem forms, and energy/momentum conservation of the reference's own equations.
+cl /nologo /O2 /EHsc /std:c++20 /Febelt_test.exe /Fo"%BUILD%\\" "%SRC%\belt\belt_test.cpp"
+if errorlevel 1 (
+    echo Belt test build failed.
+    popd
+    exit /b 1
+)
+"%BUILD%\belt_test.exe"
+if errorlevel 1 (
+    echo BELT REFERENCE CHECK FAILED.
+    popd
+    exit /b 1
+)
 popd
 
 for %%M in (%MODELS%) do (
