@@ -80,12 +80,12 @@ typedef struct {
     // Lateral (guide-horn) stiffness as a fraction of kn.
     double kLatFrac;
 
-    // Half-width of the road-wheel face weight's fade, as a fraction of
-    // linkLen. Adjacent shoes' weights are complementary over it, so this sets
-    // how far a wheel's load is shared across a joint and nothing else: at 0.25
-    // the middle half of every face carries full weight and the outer quarters
-    // hand over. It cannot be zero -- that is the hard in/out test the weight
-    // exists to avoid.
+    // Half-width of the road-wheel GUIDE HORN's share fade, as a fraction of
+    // linkLen. Adjacent shoes' shares are complementary over it along a
+    // straight run. It used to set how the wheel's SUPPORT was shared across a
+    // joint too; that now comes from the contact patch itself (see the note
+    // above trkFaceForce) and this is the lateral guide's alone. It cannot be
+    // zero -- that is the hard in/out test the share exists to avoid.
     double faceFade;
 
     // Angular position of pocket centre 0 in the sprocket's own frame. Pockets
@@ -210,8 +210,10 @@ static double trkFricScale( double mufN, double sp, double vEps, double dt, doub
 //
 // with n the pins currently sharing that roller. The rim is taken as a FREE
 // body: its mount only ever adds mass, and over-estimating m is the unsafe
-// side, so ignoring the mount errs the right way. The face law has one shoe's
-// worth of contact per wheel (its weights are a partition of unity), so n = 1.
+// side, so ignoring the mount errs the right way. For the face law n is the
+// sum of the shoes' pressure shares on that wheel, floored at 1: exactly one
+// shoe's worth along a straight run or over a convex joint, and up to two
+// where the band wraps the wheel and each chord carries a patch of its own.
 //
 // Measured on m113 by the period-2 check in src/sim/main.c: 4972 N of
 // step-to-step alternation in the settled ground force sized on the shoe,
@@ -226,8 +228,8 @@ static double trkRimMassInv( const Model *mdl, const ModelTrackRoller *ro ) {
     return inv;
 }
 
-static double trkPairMass( const ModelTrack *tr, double rimInv, int n ) {
-    double inv = 1.0 / tr->mass + ( n > 0 ? n : 1 ) * rimInv;
+static double trkPairMass( const ModelTrack *tr, double rimInv, double n ) {
+    double inv = 1.0 / tr->mass + ( n > 1 ? n : 1 ) * rimInv;
     return 1.0 / inv;
 }
 
@@ -401,27 +403,115 @@ static int trkPairForce( const TrackContactParams *prm, const ModelTrack *tr,
 // the surfaces in contact (us), which is what a rolling wheel drives to zero
 // while its axle is moving quite fast.
 //
-// THE WEIGHT, and why a plain in-range test will not do. Shoes tile the band
-// end to end, so a hard test on x in [0, linkLen] hands the load from one shoe
-// to the next discontinuously -- the total stays put but each body's share
-// jumps, which is exactly what makes an explicit integrator chatter. Nor is a
-// symmetric fade enough: shoe i+1's face BEGINS where shoe i's ends, so fading
-// both out near a joint would leave a support dip at every pin.
+// HOW A WHEEL'S LOAD IS SHARED BETWEEN SHOES. Shoes tile the band end to end,
+// so a hard test on x in [0, linkLen] hands the load from one shoe to the next
+// discontinuously -- the total stays put but each body's share jumps, which is
+// exactly what makes an explicit integrator chatter. Something has to fade the
+// load across every joint, and what that something is turned out to matter.
 //
-// What works is a partition of unity. Each face's weight is allowed to reach
-// fade metres PAST both of its own ends, and the two smoothsteps are
-// complementary, so for a locally straight band
+// It used to be a fixed-width smoothstep in x, complementary across a joint so
+// that w_i(x) + w_{i+1}(x - linkLen) == 1. That identity holds only while the
+// two shoes are COLLINEAR. Each shoe measures x by projecting the axle onto its
+// own line, and at a bend those lines disagree. Where the band bends convexly
+// under a wheel -- apex up into it, as when the band drapes over a lip or a
+// bump -- the axle above the joint projects PAST the end of both shoes, both
+// weights fade to zero, and the wheel drops through the band: on
+// courses/step.ground road wheel 2 sat over a 23 degree bend with its axle 37 mm
+// past one shoe's end and 64 mm short of the next one's start, both weights
+// read 0.002 and 0, and it sank 0.18 m. At a concave bend the same mismatch
+// overlaps the weights instead, by a fixed amount that has nothing to do with
+// how much of either face is actually pressed.
 //
-//     w_i(x) + w_{i+1}(x - linkLen) == 1
+// THE PATCH. What fixes it is to stop assigning the wheel to shoes and let the
+// running surface carry it where it is actually pressed: an elastic layer on
+// every face (a Winkler foundation -- the rubber of a real shoe's running pad)
+// whose stored energy per unit length depends only on how deeply THAT bit of
+// face is pressed in. A wheel's energy is then an integral along the band, and
+// an integral along a polyline is just the sum of one integral per segment. No
+// weight, no partition, no neighbour: each shoe contributes what its own face
+// carries, and a joint is one point of the integral like any other.
 //
-// identically across the joint: at x = linkLen both are exactly 1/2. Support
-// transfers smoothly and is never doubled or dropped.
+// THE DEPTH is the power of the point, not the gap. For a point of the face at
+// distance rho from the axle,
 //
-// AND THE WEIGHT MAKES THIS A GATED POTENTIAL, U = 1/2 w(x) k delta^2, so
-// -grad U has a TANGENTIAL part 1/2 k delta^2 w'(x) alongside the normal one.
-// This is the same trap as the sprocket tooth law's missing g'(delta)*U0 term,
-// in a new place; it is included below and src/contact/main.c checks the whole
-// gradient by finite difference rather than waiting for a trajectory to notice.
+//     g = ( R^2 - rho^2 ) / (2R)  =  ( R - rho ) * ( R + rho ) / (2R),
+//
+// which is the gap R - rho times a factor within delta/(2R) of one. What that
+// buys is that along any face it is EXACTLY a parabola in the face's own frame:
+// rho^2 = z^2 + (s - x)^2, so
+//
+//     g(s) = delta' - (s - x)^2 / (2R),        delta' = ( R^2 - z^2 ) / (2R),
+//
+// with z = c_z - runZ the axle's height above the face and x its foot. Nothing
+// is approximated: two faces meeting at a joint see the joint at the same depth,
+// because it is the same point at the same distance, so the band's energy is a
+// functional of its SHAPE alone and how the band is cut into shoes never enters.
+// (A first version used each face's tangent parabola to the plain gap, delta -
+// s^2/(2R). That is every face's OWN approximation to the circle, and it is
+// worst exactly where faces meet: from the far side of a 40 degree crest it put
+// the apex 9 mm deeper than it was and the support 2.5x too high.)
+//
+// THE DENSITY is fixed by the one thing that must not change. Along an unbroken
+// straight run the integral covers the whole patch, and a density Sum c_m g^m
+// stores Sum c_m sqrt(2R) B(m+1, 1/2) delta'^(m+1/2). The old law stored
+// 1/2 kn delta^2 in the GAP delta = R - z, which in delta' is the series
+//
+//     1/2 kn ( delta'^2 + delta'^3/R + 5/4 delta'^4/R^2 + 7/4 delta'^5/R^3 + ... )
+//
+// so m = 3/2, 5/2, 7/2, 9/2, matched term by term (trkPatchCoef), reproduce it to
+// 21/8 (delta'/R)^4 relative: 1e-7 at m113's 4.4 mm static deflection, and under
+// 1% even a quarter of the radius deep. kn and every calibration made against
+// the linear law stand. The leading term alone is a Winkler layer whose pressure
+// goes as the square root of depth; any other leading exponent would make the
+// straight-run force a power of delta that kn was never sized for.
+//
+// Against the plain gap integrated with that leading term and nothing else --
+// the "exact circle" -- the law is within 3% in magnitude and 0.14 degrees in
+// direction at every crest and trough to 40 degrees and 15 mm deep. That is the
+// same 3% it is off on a straight run, where the law is the linear one and the
+// plain gap is not: the radial reparametrization is all that separates them.
+//
+// What each case then does, with no case written down anywhere:
+//
+//   - STRAIGHT. The patch, half-width a = sqrt(R^2 - z^2) -- exactly where the
+//     wheel's circle cuts the face's line -- is shared between the shoes it
+//     spans in proportion to how much of it each one holds, and the shares
+//     telescope to exactly 1. The handover width is the patch, not a tuning
+//     constant: 52 mm at m113's 4.4 mm static deflection, against the old
+//     fade's 38 mm.
+//   - CONVEX. Each shoe integrates only up to its own end, so near a crest what
+//     the two shoes hold between them is the region round the apex. The wheel is
+//     carried by the joint the way a cylinder is carried by an edge: support
+//     rises as depth^(3/2)/sin(phi) in the half-bend phi, softer than a flat face
+//     at the same depth, so a wheel over a sharp crest sinks further than on
+//     the flat -- 10.0 mm instead of 4.4 under m113's static wheel load on a 23
+//     degree crest, 13.3 on a 40 -- and then holds. It cannot fall through: any
+//     depth there carries some load, and the load grows without bound.
+//   - CONCAVE. Each face holds the part of the patch on its own side of the
+//     joint. Gently bent, the two parts overlap the way a straight run's do and
+//     sum to about one shoe; bent further they separate into two patches, the
+//     way a wrapped wheel is carried by every chord that cuts it. How much
+//     overlap there is now follows the geometry instead of a fade width.
+//
+// AND IT IS A POTENTIAL IN EACH SHOE'S OWN FRAME, which is what keeps the
+// bookkeeping in trkFaceRoller exactly as it was: the force on shoe i is
+// -grad of U_i(c_i) alone, applied at the axle. The derivatives are closed
+// form. dU/d(delta') integrates the density's slope over the same patch -- the
+// pressure, whose share wN also weights the damper -- and d(delta')/dz = -z/R.
+// dU/dx is the energy density at the face's two ends, e(g(0)) - e(g(L)): the
+// tangential term that the old weight's 1/2 kn delta^2 w'(x) was, now with a
+// patch-shaped profile instead of a smoothstep. src/contact/main.c checks all of
+// it against a potential it writes down independently, the closed forms against
+// quadrature, and a bent band against the energy summed in the world frame.
+//
+// THE GUIDE HORNS ARE NOT ON THE PATCH. The lateral spring keeps the old
+// fixed-width share in x (faceFade). Putting it on the patch share would make
+// its potential 1/2 kLat c_y^2 W depend on delta, and near a shoe end at light
+// load dW/d(delta) goes as 1/delta -- a lateral offset would leak into the
+// normal force with a slope that grows without bound as contact is lost. The
+// guide does not carry the wheel's weight, so over a sharp convex joint it may
+// still briefly hand off to the neighbouring wheels and the sprocket and idler
+// pins; the support does not.
 // ---------------------------------------------------------------------------
 // The two halves are kept apart because they act at DIFFERENT POINTS: the
 // conservative part is a function of the axle's position in the shoe frame and
@@ -432,13 +522,15 @@ typedef struct {
     double fFric[3];  // friction, at the FOOT, shoe coords
     double f[3];      // their sum, for sweeps and tests
     double fN;        // normal magnitude (>= 0), along -z on the shoe
-    double delta;     // penetration, positive = wheel inside the face
-    double w;         // partition-of-unity weight
+    double delta;     // gap to the face's LINE, R - z, positive = inside
+    double w;         // share of the wheel's patch energy this face stores
+    double wN;        // share of the patch's normal pressure it carries
+    double wLat;      // guide-horn share (fixed-width fade in x)
     double foot[3];   // contact point on the face, shoe coordinates
 } TrkFaceForce;
 
-// Partition-of-unity weight and its derivative for a face spanning [0, L],
-// fading over +/- fade about each end.
+// The guide horn's share and its derivative for a face spanning [0, L], fading
+// over +/- fade about each end. A partition of unity along a straight run.
 static double trkFaceW( double x, double L, double fade, double *dw ) {
     double a = ( x + fade ) / ( 2.0 * fade );            // rises 0 -> 1 about x = 0
     double b = ( x - L + fade ) / ( 2.0 * fade );        // rises 0 -> 1 about x = L
@@ -448,6 +540,105 @@ static double trkFaceW( double x, double L, double fade, double *dw ) {
     double db = b <= 0 || b >= 1 ? 0 : 6.0*b*( 1.0 - b ) / ( 2.0*fade );
     if ( dw ) *dw = da * ( 1.0 - sb ) - sa * db;
     return sa * ( 1.0 - sb );
+}
+
+// The patch, on one face. In the patch coordinate u = (s - x)/a, a =
+// sqrt(2*R*delta'), the depth is delta'*(1 - u^2), so every integral the law
+// needs is one of
+//
+//     K_p(u) = Int_{-1}^{u} (1 - t^2)^p dt,      p = 1/2, 3/2, 5/2, 7/2, 9/2
+//
+// (K[0] .. K[4]), clamped to the patch. The reduction
+// (2p+1) K_p = u (1 - u^2)^p + 2p K_{p-1} builds them all from K_{1/2} in a pass.
+#define TRK_PATCH_TERMS 4
+
+static void trkPatchK( double u, double K[ TRK_PATCH_TERMS + 1 ] ) {
+    if ( u <= -1.0 ) {
+        for ( int k = 0 ; k <= TRK_PATCH_TERMS ; k++ ) K[k] = 0;
+        return;
+    }
+    if ( u > 1.0 ) u = 1.0;
+    double q  = 1.0 - u*u;
+    double qp = sqrt( q > 0 ? q : 0 );                 // (1 - u^2)^p, p = 1/2
+    K[0] = 0.5 * ( u * qp + asin( u ) ) + M_PI / 4.0;
+    for ( int k = 1 ; k <= TRK_PATCH_TERMS ; k++ ) {
+        double p2 = 2.0 * k + 1.0;                     // 2p, p = k + 1/2
+        qp *= q;
+        K[k] = ( u * qp + p2 * K[k-1] ) / ( p2 + 1.0 );
+    }
+}
+
+// The density e(g) = Sum_k c[k] g^(k + 1/2), k = 1..4. c[k] = tau_n / (sqrt(2R)
+// K_m(1)) with m = k + 1/2 and n = k + 1, so that a whole straight patch stores
+// Sum tau_n delta'^n: the series of 1/2 kn delta^2 in the note above.
+static void trkPatchCoef( double R, double kn, double c[ TRK_PATCH_TERMS + 1 ] ) {
+    static const double TAU[ TRK_PATCH_TERMS + 1 ] = { 0, 1.0, 1.0, 1.25, 1.75 };
+    double Kf[ TRK_PATCH_TERMS + 1 ], Rk = 1.0;
+    trkPatchK( 1.0, Kf );
+    c[0] = 0;
+    for ( int k = 1 ; k <= TRK_PATCH_TERMS ; k++ ) {
+        c[k] = 0.5 * kn * TAU[k] / ( Rk * sqrt( 2.0 * R ) * Kf[k] );
+        Rk *= R;
+    }
+}
+
+// The face integral for an axle at x along the face and z above it (0 < z < R),
+// stiffness kn: the energy U this face stores, dU/d(delta') and dU/dx, and the
+// shares of the whole patch it holds -- W of the energy, wN of the pressure.
+// Along a straight run both shares sum to exactly 1 over the shoes.
+typedef struct { double U, dUdd, dUdx, W, wN; } TrkPatch;
+
+static void trkFacePatch( double x, double z, double L, double R, double kn, TrkPatch *p ) {
+    double pw = ( R - z ) * ( R + z );                 // R^2 - z^2, without the cancellation
+    double dd = pw / ( 2.0 * R );                      // delta'
+    double a  = sqrt( pw );                            // = sqrt(2 R delta')
+    double u0 = -x / a, u1 = ( L - x ) / a;
+    double c[ TRK_PATCH_TERMS + 1 ], K0[ TRK_PATCH_TERMS + 1 ], K1[ TRK_PATCH_TERMS + 1 ];
+    double Kf[ TRK_PATCH_TERMS + 1 ];
+    trkPatchCoef( R, kn, c );
+    trkPatchK( u0, K0 ); trkPatchK( u1, K1 ); trkPatchK( 1.0, Kf );
+
+    // Energy density at each face end, g^m with g = delta'*(1 - u^2) there.
+    double g0 = u0 > -1 && u0 < 1 ? dd * ( 1.0 - u0*u0 ) : 0;
+    double g1 = u1 > -1 && u1 < 1 ? dd * ( 1.0 - u1*u1 ) : 0;
+
+    double sd = sqrt( dd ), sg0 = sqrt( g0 ), sg1 = sqrt( g1 );
+    double dm = sd, gm0 = sg0, gm1 = sg1;              // x^(m - 1), m = 3/2 to start
+    double U = 0, Uf = 0, dU = 0, dUf = 0, dX = 0;
+    for ( int k = 1 ; k <= TRK_PATCH_TERMS ; k++ ) {
+        double m = k + 0.5;
+        // delta'^(m-1) is dm; delta'^m is dm*dd.
+        U   += c[k] * dm * dd * a * ( K1[k] - K0[k] );
+        Uf  += c[k] * dm * dd * a * Kf[k];
+        dU  += c[k] * m * dm * a * ( K1[k-1] - K0[k-1] );
+        dUf += c[k] * m * dm * a * Kf[k-1];
+        dX  += c[k] * ( gm0 * g0 - gm1 * g1 );
+        dm *= dd; gm0 *= g0; gm1 *= g1;
+    }
+    p->U = U; p->dUdd = dU; p->dUdx = dX;
+    p->W  = Uf  > 0 ? U  / Uf  : 0;
+    p->wN = dUf > 0 ? dU / dUf : 0;
+}
+
+// Deepest point of this face inside the wheel: R less the distance from the
+// axle to the nearest point of [0, L]. Positive means the face is pressed in
+// somewhere. This is the depth the band-crush gate in src/sim/main.c reads --
+// the metric has to match the primitive, and at a convex joint the depth below
+// the face's LINE would report a wheel resting on the apex as buried in an
+// extension of the face that is not there. Returns -1 when the axle is on the
+// wrong side of the face.
+static double trkFaceDepth( const ModelTrack *tr, const ModelTrackRoller *ro, const double c[3] ) {
+    double d = c[2] - ( tr->padZ + tr->thickness );
+    if ( d <= 0 ) return -1;
+    double e = c[0] < 0 ? -c[0] : c[0] > tr->linkLen ? c[0] - tr->linkLen : 0;
+    return ro->radius - sqrt( d*d + e*e );
+}
+
+// The foot: the point of the face nearest the axle. Friction acts there.
+static void trkFaceFoot( const ModelTrack *tr, const double c[3], double foot[3] ) {
+    foot[0] = c[0] < 0 ? 0 : c[0] > tr->linkLen ? tr->linkLen : c[0];
+    foot[1] = c[1];
+    foot[2] = tr->padZ + tr->thickness;
 }
 
 static int trkFaceForce( const TrackContactParams *prm, const ModelTrack *tr,
@@ -467,38 +658,40 @@ static int trkFaceForce( const TrackContactParams *prm, const ModelTrack *tr,
     out->delta = delta;
     if ( delta <= 0 ) return 0;                // one-sided
 
-    double fade = prm->faceFade * tr->linkLen;
-    double dw, w = trkFaceW( c[0], tr->linkLen, fade, &dw );
-    out->w = w;
-    if ( w <= 0 ) return 0;
-
     double m    = tr->mass;
     double kn   = prm->gain * tr->kn;
     double cn   = 2.0 * prm->zeta * sqrt( kn * m );
     double kLat = prm->gain * prm->kLatFrac * tr->kn;
     double cLat = 2.0 * prm->zeta * sqrt( kLat * m );
 
-    // delta grows as the axle descends toward the face, so d(delta)/dt = -uc[2].
+    TrkPatch pt;
+    trkFacePatch( c[0], d, tr->linkLen, ro->radius, kn, &pt );
+    double fade = prm->faceFade * tr->linkLen;
+    double dwl, wl = trkFaceW( c[0], tr->linkLen, fade, &dwl );
+    out->w = pt.W; out->wN = pt.wN; out->wLat = wl;
+    if ( pt.wN <= 0 && wl <= 0 ) return 0;     // patch and guide both clear of this face
+
+    // Elastic: -dU/dz = dU/d(delta') * z/R. delta grows as the axle descends
+    // toward the face, so d(delta)/dt = -uc[2]; the damper is shared out over
+    // the shoes exactly as the patch's pressure is.
     double ramp = delta < prm->deltaRamp ? delta / prm->deltaRamp : 1.0;
-    double fN   = w * ( kn * delta + cn * ramp * ( -uc[2] ) );
+    double fN   = pt.dUdd * d / ro->radius + pt.wN * cn * ramp * ( -uc[2] );
     if ( fN < 0 ) fN = 0;
     out->fN = fN;
 
-    out->foot[0] = c[0]; out->foot[1] = c[1]; out->foot[2] = runZ;
+    trkFaceFoot( tr, c, out->foot );
 
     // Lateral guide. Sign: c[1] is the AXLE's offset in the SHOE's frame, so a
     // roller sitting at +y means the shoe is displaced to -y and must be pulled
     // back toward +y -- the opposite sign from the pin law, where the offset is
-    // measured the other way round. Its potential is 1/2 w kLat c[1]^2, so it
-    // contributes to the tangential term below as well.
-    double fy = w * ( kLat * c[1] + cLat * uc[1] );
+    // measured the other way round. Its potential is 1/2 wLat kLat c[1]^2, so
+    // its share's slope contributes to the tangential term below as well.
+    double fy = wl * ( kLat * c[1] + cLat * uc[1] );
 
-    // Tangential completion of -grad( w(x) * U0 ), with
-    // U0 = 1/2 kn delta^2 + 1/2 kLat c[1]^2. Without it the weight makes the
-    // law non-conservative: a wheel crossing a joint enters on one shoe's
-    // ramp-up and leaves on the other's ramp-down, closing a loop with net work.
-    double U0 = 0.5 * kn * delta * delta + 0.5 * kLat * c[1] * c[1];
-    double fx = U0 * dw;
+    // Tangential: the patch's dU/dx, and the guide's 1/2 kLat c[1]^2 wLat'(x).
+    // Without them the law is not conservative: a wheel crossing a joint would
+    // load one shoe and unload the other along paths with different work.
+    double fx = pt.dUdx + 0.5 * kLat * c[1] * c[1] * dwl;
     double fz = -fN;
 
     // --- friction ---------------------------------------------------------
@@ -521,9 +714,8 @@ static int trkFaceForce( const TrackContactParams *prm, const ModelTrack *tr,
     double ffx = 0, ffy = 0;
     if ( prm->enableFriction && fN > 0 ) {
         double sp = sqrt( us[0]*us[0] + us[1]*us[1] );
-        // The face weights are a partition of unity, so one shoe's worth of
-        // contact carries this wheel: the pair is one shoe against one rim
-        // (trkPairMass with n = 1). mImp <= 0 means the shoe alone.
+        // mImp is the shoe against this wheel's rim, shared by every face the
+        // wheel presses (trkPairMass); <= 0 means the shoe alone.
         double sc = trkFricScale( tr->mu * fN, sp, prm->vEps, prm->dt,
                                   mImp > 0 ? mImp : tr->mass );
         ffx = sc * us[0];
@@ -536,12 +728,23 @@ static int trkFaceForce( const TrackContactParams *prm, const ModelTrack *tr,
     return 1;
 }
 
+// The axle in shoe j's coordinates, and the shoe's frame pulled out of Xa.
+static void trkFaceAxle( double Xa[][6][6], int j, const double cw[3],
+                         double Ej[3][3], double rw[3], double rel[3], double c[3] ) {
+    for ( int a = 0 ; a < 3 ; a++ )
+    for ( int b = 0 ; b < 3 ; b++ ) Ej[a][b] = Xa[j][a][b];
+    xformOrigin( Xa[j], rw );
+    for ( int k = 0 ; k < 3 ; k++ ) rel[k] = cw[k] - rw[k];
+    for ( int k = 0 ; k < 3 ; k++ )
+        c[k] = Ej[k][0]*rel[0] + Ej[k][1]*rel[1] + Ej[k][2]*rel[2];
+}
+
 // Wrench bookkeeping for one road wheel against every shoe of its band. Split
 // out of trackContactFext because the geometry is the shoe's, not the roller's:
 // everything below is built in the shoe frame and pushed back to base.
 static void trkFaceRoller( const TrackContactParams *prm, const ModelTrack *tr,
                            const ModelTrackRoller *ro, double Xa[][6][6], double v[][6],
-                           double mImp, double *fext ) {
+                           double rimInv, double *fext ) {
     int s = ro->body;
 
     double Es[3][3], cw[3], wr[3], vr[3];
@@ -553,23 +756,34 @@ static void trkFaceRoller( const TrackContactParams *prm, const ModelTrack *tr,
         vr[k] = Es[0][k]*v[s][3] + Es[1][k]*v[s][4] + Es[2][k]*v[s][5];  // axle velocity
     }
 
+    // How many shoes' worth of face this wheel is pressing, for the friction's
+    // pair mass: the pressure shares summed. A first pass over the same
+    // geometry the force pass recomputes, and only when friction is implicit.
+    double nShare = 1;
+    if ( prm->dt > 0 && prm->enableFriction ) {
+        double sum = 0, kn = prm->gain * tr->kn;
+        for ( int i = 0 ; i < tr->shoes ; i++ ) {
+            double Ej[3][3], rw[3], rel[3], c[3];
+            trkFaceAxle( Xa, tr->shoe0 + i, cw, Ej, rw, rel, c );
+            double z = c[2] - ( tr->padZ + tr->thickness );
+            if ( z <= 0 || z >= ro->radius ) continue;
+            TrkPatch pt;
+            trkFacePatch( c[0], z, tr->linkLen, ro->radius, kn, &pt );
+            sum += pt.wN;
+        }
+        if ( sum > nShare ) nShare = sum;
+    }
+    double mImp = trkPairMass( tr, rimInv, nShare );
+
     for ( int i = 0 ; i < tr->shoes ; i++ ) {
         int j = tr->shoe0 + i;
 
-        double Ej[3][3], rw[3], wj[3], vj[3];
-        for ( int a = 0 ; a < 3 ; a++ )
-        for ( int b = 0 ; b < 3 ; b++ ) Ej[a][b] = Xa[j][a][b];
-        xformOrigin( Xa[j], rw );
+        double Ej[3][3], rw[3], rel[3], c[3], wj[3], vj[3];
+        trkFaceAxle( Xa, j, cw, Ej, rw, rel, c );
         for ( int k = 0 ; k < 3 ; k++ ) {
             wj[k] = Ej[0][k]*v[j][0] + Ej[1][k]*v[j][1] + Ej[2][k]*v[j][2];
             vj[k] = Ej[0][k]*v[j][3] + Ej[1][k]*v[j][4] + Ej[2][k]*v[j][5];
         }
-
-        // Axle in shoe coordinates.
-        double rel[3], c[3];
-        for ( int k = 0 ; k < 3 ; k++ ) rel[k] = cw[k] - rw[k];
-        for ( int k = 0 ; k < 3 ; k++ )
-            c[k] = Ej[k][0]*rel[0] + Ej[k][1]*rel[1] + Ej[k][2]*rel[2];
 
         // Axle velocity relative to the shoe's material point there.
         double ucw[3], uc[3];
@@ -581,8 +795,8 @@ static void trkFaceRoller( const TrackContactParams *prm, const ModelTrack *tr,
 
         // A first pass fixes the foot, which the slip is then measured at. The
         // foot depends only on the axle position, so this is not an iteration.
-        double runZ = tr->padZ + tr->thickness;
-        double footL[3] = { c[0], c[1], runZ }, footW[3];
+        double footL[3], footW[3];
+        trkFaceFoot( tr, c, footL );
         for ( int k = 0 ; k < 3 ; k++ )
             footW[k] = rw[k] + Ej[0][k]*footL[0] + Ej[1][k]*footL[1] + Ej[2][k]*footL[2];
 
@@ -634,9 +848,9 @@ static void trkFaceRoller( const TrackContactParams *prm, const ModelTrack *tr,
 //
 // Under pin contact a wrapped roller engaged ~10 pins at once and they shared
 // its load, so the per-pair normal force -- and hence the tangential slope
-// mu*fN/vEps -- stayed low. The running face is a partition of unity whose
-// weights sum to exactly 1, so ONE shoe's worth of contact now carries a whole
-// road wheel. m113's per-pair load went up about tenfold with it, and with it
+// mu*fN/vEps -- stayed low. On the running face a wheel's patch is shared out
+// in pressure shares that sum to exactly 1 along a run, so ONE shoe's worth of
+// contact now carries a whole road wheel. m113's per-pair load went up about tenfold with it, and with it
 // the step limit: 1.11e4 N on a wheel gives mu*fN/vEps = 8.9e5 N.s/m against an
 // 18 kg shoe, so dt < 2m/c = 4.1e-5 s -- tighter than the ground's 1.2e-4 and
 // tighter than the 6.2e-5 the harness was choosing from the ground alone. The
@@ -688,7 +902,7 @@ static double trackContactStabilityStep( const Model *mdl, const TrackContactPar
         double cn = 2.0 * prm->zeta * sqrt( kn * tr->mass );
         double cT = ( prm->enableFriction && !implicitFric )
                         ? tr->mu * fN / prm->vEps : 0;
-        double cBody = cn + cT;                      // the weights sum to one shoe
+        double cBody = cn + cT;                      // the shares sum to one shoe
         if ( cBody <= 0 ) continue;
         double dt = 2.0 * tr->mass / cBody;
         // With friction implicit the spring's own period, not its damper, is
@@ -732,8 +946,9 @@ static double trackContactAccuracyStep( const Model *mdl, const TrackContactPara
         const ModelTrack *tr = &mdl->track[ t ];
         double kn = prm->gain * tr->kn;
         if ( kn <= 0 || tr->mass <= 0 ) continue;
-        // The face weights sum to one shoe, so one shoe against one roller is
-        // the oscillator -- the same mass trackContactStabilityStep uses.
+        // The face's pressure shares sum to one shoe, so one shoe against one
+        // roller is the oscillator -- the same mass trackContactStabilityStep
+        // uses.
         double dt = 2.0 * 3.14159265358979323846 * sqrt( tr->mass / kn ) / samplesPerPeriod;
         if ( worst == 0 || dt < worst ) worst = dt;
     }
@@ -792,7 +1007,7 @@ static void trackContactFext( const Model *mdl, const TrackContactParams *prm,
             // idler only. See the note above trkFaceForce for why.
             double rimInv = trkRimMassInv( mdl, ro );
             if ( !ro->isEnd ) {
-                trkFaceRoller( prm, tr, ro, Xa, v, trkPairMass( tr, rimInv, 1 ), fext );
+                trkFaceRoller( prm, tr, ro, Xa, v, rimInv, fext );
                 continue;
             }
 
@@ -892,27 +1107,22 @@ static double trackContactPotential( const Model *mdl, const TrackContactParams 
             xformOrigin( Xa[s], c );
 
             // Road wheels: mirror trkFaceForce's elastic terms, in the shoe's
-            // frame. U = w(x) * ( 1/2 kn delta^2 + 1/2 kLat cy^2 ).
+            // frame: the patch energy, plus 1/2 kLat cy^2 wLat(x).
             if ( !ro->isEnd ) {
                 double runZ = tr->padZ + tr->thickness;
                 double fade = prm->faceFade * tr->linkLen;
                 for ( int i = 0 ; i < tr->shoes ; i++ ) {
-                    int j = tr->shoe0 + i;
                     double Ej[3][3], rw[3], rel[3], cc[3];
-                    for ( int a = 0 ; a < 3 ; a++ )
-                    for ( int b = 0 ; b < 3 ; b++ ) Ej[a][b] = Xa[j][a][b];
-                    xformOrigin( Xa[j], rw );
-                    for ( int k = 0 ; k < 3 ; k++ ) rel[k] = c[k] - rw[k];
-                    for ( int k = 0 ; k < 3 ; k++ )
-                        cc[k] = Ej[k][0]*rel[0] + Ej[k][1]*rel[1] + Ej[k][2]*rel[2];
+                    trkFaceAxle( Xa, tr->shoe0 + i, c, Ej, rw, rel, cc );
 
                     double dd = cc[2] - runZ;
                     if ( dd <= 0 ) continue;
                     double delta = ro->radius - dd;
                     if ( delta <= 0 ) continue;
-                    double w = trkFaceW( cc[0], tr->linkLen, fade, NULL );
-                    if ( w <= 0 ) continue;
-                    U += w * ( 0.5 * kn * delta * delta + 0.5 * kLat * cc[1] * cc[1] );
+                    TrkPatch pt;
+                    trkFacePatch( cc[0], dd, tr->linkLen, ro->radius, kn, &pt );
+                    double wl = trkFaceW( cc[0], tr->linkLen, fade, NULL );
+                    U += pt.U + 0.5 * kLat * cc[1] * cc[1] * wl;
                 }
                 continue;
             }

@@ -143,6 +143,10 @@ directly, rather than shelling out to a C compiler.
     coordinate (`q0 = preload/k` for the bars, `l0 = free length + preload/k`
     for the tensioner), which is exact for a linear law. Also the model that
     made the validator's gate size-aware (see `src/validate` below)
+- `models/courses/` — test courses: files holding only a `ground` block, which
+  `sim_<model>.exe --ground` puts a vehicle on without copying the vehicle. A
+  0.2 m half-round and a 0.3 m filleted step, placed ahead of m113 (see
+  [Profile terrain](#profile-terrain))
 - `src/model` — the shared model-file parser (plain C, header-only), used
   by the generator, the validator, and the benchmark, so all three always
   agree on the mechanism. `kinematics.h` alongside it is the shared spatial
@@ -692,19 +696,37 @@ outside. `thickness` is a new `track` key, and it is declared alongside `pad`
 rather than independently precisely so the two cannot drift: the face is derived
 from the pad, at `padZ + thickness`.
 
-**Shoes tile the band end to end, so the face weight is a partition of unity.**
-A hard `x ∈ [0, linkLen]` test hands a wheel's load from one shoe to the next
-discontinuously; a symmetric fade leaves a support dip at every pin, since shoe
-*i+1*'s face *begins* where shoe *i*'s ends. Instead each face's weight reaches
-`fade` past both of its own ends with complementary smoothsteps, so
-`w_i(x) + w_{i+1}(x − linkLen) ≡ 1` across the joint and both are exactly ½ at
-the pin. Support transfers smoothly and is never doubled or dropped.
+**Shoes tile the band end to end, so a wheel's load has to be shared across
+every joint.** A hard `x ∈ [0, linkLen]` test hands it from one shoe to the next
+discontinuously, which an explicit integrator answers with chatter. The face
+used to do this with a fixed-width weight, complementary smoothsteps with
+`w_i(x) + w_{i+1}(x − linkLen) ≡ 1`. That identity holds only while adjacent
+shoes are *collinear*, and over a convex bend it dropped the wheel through the
+band. See [Profile terrain](#profile-terrain) for how that was found.
 
-That weight makes this a **gated potential** `U = ½·w(x)·k·δ²`, so `−∇U` carries
-a tangential term `½·k·δ²·w′(x)` beside the normal one — structurally the same
-trap as the tooth law's missing `g′(δ)·U₀`, in a new place. It is included, and
-the harness finite-differences the whole gradient rather than waiting for a
-trajectory to notice.
+What carries the wheel now is a **contact patch**: an elastic layer on every
+face (a Winkler foundation, the rubber of a real running pad) whose energy per
+unit length depends only on how deeply that bit of face is pressed. A wheel's
+energy is an integral along the band, and an integral along a polyline is a sum
+of one integral per face. So each shoe contributes exactly what its own face
+holds, with no weight and no neighbour, and a joint is one point of the integral
+like any other. The depth at a point is its **power** with respect to the wheel,
+`(R² − ρ²)/2R`. Along a face that is exactly a parabola `δ′ − (s − x)²/2R` in the
+face's own frame, so everything is closed form. And because it is the same
+number from either face at a shared point, the energy depends on the band's
+*shape* alone, not on how it is cut into shoes. The density is a short series in
+the depth, `Σ c_m g^m` for `m = 3/2 … 9/2`. Its coefficients make an unbroken
+straight face store `½·kn·δ²` in the plain gap `δ = R − z` to `21/8·(δ′/R)⁴`,
+which is 1e-7 at m113's static deflection, so `kn` means what it meant.
+
+It is still a potential with a **tangential term**: each face's integral stops at
+its own ends, so `∂U/∂x` is the energy density there, `e(g(0)) − e(g(L))`. That
+is what the old weight's `½·k·δ²·w′(x)` was, structurally the same trap as the
+tooth law's missing `g′(δ)·U₀`. It is included, and the harness
+finite-differences the whole gradient rather than waiting for a trajectory to
+notice. The guide horns keep the old fixed-width share. On the patch, their
+`½·kLat·c_y²` would pick up a `∂W/∂δ` that grows as `1/δ` at light load near a
+shoe end.
 
 **The two halves act at different points, so they take different velocities.**
 The conservative part is a function of the axle's position in the shoe frame and
@@ -726,9 +748,10 @@ friction and grew total energy by 5e6 J over a four-second settle.
 Every check in the harness passed while it did so, because all of them drove
 `trkPairForce` — the pin path, which road wheels no longer take. The passivity
 check in particular reported `worst power 0.000e+00 W`. There are now three
-checks that drive `trkFaceForce` directly (partition of unity, `F = ∇U`, and
+checks that drive `trkFaceForce` directly (straight-run sharing, `F = ∇U`, and
 passivity + cone), and the passivity one catches the bug at a *state*, naming
-the position and both velocities, rather than after a trajectory.
+the position and both velocities, rather than after a trajectory. A fourth
+drives `trkFaceRoller` over a *bent* joint, which no single-shoe state can pose.
 
 **One pin primitive for the `end` rollers.** The shoe frame's *origin is a pin*
 (`model.h`: "the shoe frame is at its own pin, the next pin is at +linkLen on
@@ -841,9 +864,9 @@ regression is shaped around:
 
 **A stiffness consequence of the face primitive, worth stating separately.**
 `kn` is per contact pair, and the two primitives share load very differently. A
-pin wrap engages ~10 pins at once and they split the roller's load; the running
-face is a partition of unity whose weights sum to exactly **1**, so one shoe's
-stiffness carries a whole road wheel. `m113`'s `kn = 2e5` was sized for the pin
+pin wrap engages ~10 pins at once and they split the roller's load; along a run
+the face's pressure shares sum to exactly **1**, so one shoe's stiffness carries
+a whole road wheel. `m113`'s `kn = 2e5` was sized for the pin
 path and left the wheels deflecting 55 mm into the band once they moved to the
 face — it is now `2.5e6`, giving 4.4 mm under a 1.11e4 N wheel share. `track_min`
 and `track_demo`, both authored after the face law, sit at 3.5e6 already, which
@@ -909,17 +932,22 @@ So the checks are self-contained (`src/contact/main.c`, on `m113`):
 | design pose on the path-defining pulleys | a band jammed into the geometry that defines it | no penetration, worst clearance 0.4 mm |
 | sprocket axle torque, assembled from `fext` vs summed directly | a wrong moment reference point — which the balance check *cannot* see, since a wrong reference still cancels between the two bodies | 6.4e-15 relative |
 | passivity of the velocity-dependent force | an energy-injecting damper | dissipates everywhere, worst power 0 W |
-| face weights partition unity across a joint | support dropped or doubled at every pin, which an explicit integrator answers with chatter | 4.4e-16 on the sum, 3.5e-14 on the slopes |
-| face elastic force vs `∇U` by finite difference against an independently written potential | the gated potential's missing tangential term `U₀·w′(x)` — the tooth law's trap in a new place | 1.3e-6 relative over 32004 loaded states |
+| face patch shared out along a straight run, at depths from 1 µm to a fifth of the radius | support dropped or doubled at every pin, which an explicit integrator answers with chatter; and a straight face that is no longer `kn·δ` | shares sum to 1 within 1.4e-14, tangential terms cancel to 1.2e-16; 3.3e-7 off `kn·δ` at 4.4 mm |
+| face potential's closed form vs quadrature of its definition | a slip in the antiderivatives, which a gradient check against the same closed form would share | 3.9e-11 of the patch energy |
+| face elastic force vs `∇U` by finite difference against an independently written potential | the missing tangential term, the energy density at each face end. The tooth law's trap in a new place | 1.6e-7 relative over 66029 loaded states (and within the quotient's own error at a kink) |
 | face passivity and friction cone | **the friction sign inversion**, which every check above missed because they all drive the *pin* path | dissipates everywhere, cone excess 0 |
+| a road wheel swept across a **bent** joint through `trkFaceRoller`, crests and troughs to 40°, 1–15 mm deep, against the band's patch energy summed in the world frame | a wheel falling through a crest. **Fails on the old law** on all three band models: falls through on m113 and track_demo, 4.8× too much on track_min, 40–50% of `kn·δ` off over troughs | 1.0e-8 of `kn·δ`; least support 0.10 of `kn·δ` over a crest, 0.74 over a trough |
 | friction impulse bound over 2520 (load, slip, `v_eps`, `dt`, mass) combinations | an implicit-friction sign or reciprocal error, invisible until a trajectory ran long enough to notice | worst step removes `1 − 1.25e-8` of the slip, never all |
 
-The last four postdate the road-wheel face primitive and semi-implicit friction.
+The last six postdate the road-wheel face primitive and semi-implicit friction.
 The face ones exist because *every* check above them drives `trkPairForce`, which
 road wheels stopped using — so all of them stayed clean, `passivity` included,
-while the face law injected 5e6 J over a four-second settle. Passivity and the
-cone are additionally re-run at `dt = 1e-4`, since the explicit and implicit
-modes are different laws and the simulator uses the second one.
+while the face law injected 5e6 J over a four-second settle. The bent-joint one
+exists for the same reason one level up: every face check before it posed an
+axle against *one* shoe, so all of them passed a law that dropped wheels through
+crests. Passivity and the cone are additionally re-run at `dt = 1e-4`, since the
+explicit and implicit modes are different laws and the simulator uses the second
+one.
 
 And the trajectory checks (`src/sim/main.c`): settle the band from `q0` with
 ramped gains, then assert the band was never crushed onto its axles, that the
@@ -927,9 +955,9 @@ ground carries the vehicle's weight, that linear momentum tracks
 `∫(M·g + F_gnd)dt`, and that the energy budget shrinks once the ramp is over.
 On `m113`, at `dt` = 1.87e-4 over 21341 steps: worst pin penetration 0.0087 →
 0.0049 m, settled ground load 0.37% off the vehicle weight, momentum matching to
-1.1e-5 relative (9.9 N·s against an 8.8e5 N·s scale), period-2 content of the
-ground force 1.06 N, and a net energy change of −55.91 J with the largest
-single-step rise 0.000556 J against a 0.01344 J truncation bound. A second run then
+1.1e-5 relative (10.0 N·s against an 8.8e5 N·s scale), period-2 content of the
+ground force 1.08 N, and a net energy change of −56.45 J with the largest
+single-step rise 0.000430 J against a 0.01344 J truncation bound. A second run then
 parks the vehicle on 15° and asserts it holds; see
 [Holding on a slope](#holding-on-a-slope).
 
@@ -985,39 +1013,44 @@ settle onto flat terrain carrying **1.114e5 N against a 1.111e5 N vehicle
 weight — 0.24% off**. That number is the headline check, and it is one an
 internal-only band could never have offered.
 
-**Flat ground and uneven ground are the same code path.** The force law reads a
-height field `h(x,y)` and its two first derivatives and nothing else, so a
-sloped plane, a sinusoid or a sampled grid are new cases in
-`src/contact/terrain.h` alone — they change no force law, no wrench
-bookkeeping, no energy budget and no test. Flat ground is not a special case at
-all; it is `plane 0 0 1 z`.
+**Flat ground and uneven ground are the same code path.** The force law reads the
+terrain's signed distance `d(p)` and its gradient and nothing else, so a sloped
+plane or a test course of steps and half-rounds is a new case in
+`src/contact/terrain.h` alone — it changes no force law, no wrench bookkeeping,
+no energy budget and no test. Flat ground is not a special case at all; it is
+`plane 0 0 1 z`.
 
-**The vertical gap, not the perpendicular distance.** This is the one design
-decision everything else follows from. Take
+**An exact distance, and what "exact" buys.** This is the one design decision
+everything else follows from. With `d` the signed distance to the terrain
+(positive in the air) and `n = ∇d` its unit outward normal, take
 
 ```
-g  = h(p.x, p.y) - p.z          > 0 = penetrating
-F  = ( kn·g + c·ramp(g)·ġ ) · ( -h_x, -h_y, 1 )        clamped at zero
+g  = -d(p)                      > 0 = penetrating
+F  = ( kn·g + c·ramp(g)·ġ ) · n          clamped at zero
 U  = ½·kn·g²
 ```
 
-with the direction deliberately **not** normalized. Then, because
-`∇g = (h_x, h_y, -1)`:
+Then, because `∇g = -n`:
 
-- `-∇U = -kn·g·∇g = kn·g·(-h_x, -h_y, 1)`, which is the elastic force verbatim.
-  The law is **exactly conservative on arbitrary terrain**, with no planarity
-  assumption and using only *first* derivatives of `h`.
-- `ġ = ∇g·u` exactly, so `power = F·u = -kn·g·ġ - c·ramp·ġ²`. The first term is
+- `-∇U = -kn·g·∇g = kn·g·n`, which is the elastic force verbatim. The law is
+  **exactly conservative on arbitrary terrain**, vertical faces and overhangs
+  included, with no planarity assumption.
+- `ġ = -n·u` exactly, so `power = F·u = -kn·g·ġ - c·ramp·ġ²`. The first term is
   `-dU/dt`; the second is a square. The law is **exactly passive**, whatever the
   terrain does, and the clamp can only ever zero it.
 
-The obvious alternative — penetration as perpendicular distance, force along the
-unit normal — is exact on a plane and *not the gradient of anything* on curved
-terrain. That is the same class of error as the sprocket tooth law's missing
-`g′(δ)·U₀` term, which cost two rounds of trajectory-energy debugging to find.
-Here it costs nothing to get right, and a check confirms it: finite-differencing
+Both rest on `d` being a *true* distance with `n` its *true* gradient. An
+approximate depth — "below the tangent plane at the point straight above", say —
+times a normal that is not its gradient is *not the gradient of anything* on
+curved terrain. That is the same class of error as the sprocket tooth law's
+missing `g′(δ)·U₀` term, which cost two rounds of trajectory-energy debugging to
+find. The ground used to dodge it by measuring the **vertical gap** of a height
+field `h(x,y)`, which is exact too, but a height field cannot have a vertical face,
+and a step is exactly that. See [Profile terrain](#profile-terrain) for the
+change. On flat ground the two laws are the same expression, bit for bit, and a
+check confirms the gradient identity end to end: finite-differencing
 `groundContactPotential` by translating the whole model matches the total elastic
-force to **1.4e-9 relative over 153 loaded states**.
+force to **1.5e-9 relative over 143 loaded states**.
 
 There is also **no engagement gate, no polar coordinates, no `atan2` and no
 branch cut**. `trkGate` exists because the tooth and lateral terms are gated
@@ -1029,9 +1062,11 @@ two bands, and a per-band copy stops making sense the moment terrain is a field.
 The old `ground <axis> <offset>` had been parsed and read by nothing since the
 band landed; `modelLoad` now rejects it rather than ignoring it, telling the
 author what to write instead. The shoe's own contact geometry is a `pad` line
-giving the plate's shoe-local `z` and footprint, from which the engine takes four
-corners per shoe — computed on demand, since materializing m113's 504 of them is
-exactly the sort of new model array that overflows the dense validator's stack.
+giving the plate's shoe-local `z` and footprint, from which the engine takes a
+grid of sample points per shoe: by default the four corners, finer on request
+(see [Profile terrain](#profile-terrain)). They are computed on demand, since
+materializing m113's 504 corners alone is exactly the sort of new model array
+that overflows the dense validator's stack.
 
 **Damping is derived against the supported mass, not the shoe mass.** Copying
 `c = 2ζ√(k·m)` with the shoe's own `m` — correct for a shoe bouncing on a
@@ -1069,7 +1104,7 @@ stability but a kink to chatter on. `src/contact/main.c` asserts all three over
 2520 combinations of load, slip, `v_eps`, `dt` and mass.
 
 `m_eff` is the mass the impulse actually accelerates — the shoe for a band
-contact, a quarter of it per ground pad corner. **That is not the ground engine's
+contact, a quarter of it per ground pad corner-equivalent. **That is not the ground engine's
 `mEff`**, which is `M_total/n_loaded`, the *supported* mass that sizes the normal
 damper for the vehicle heave mode. The two are deliberately separate fields.
 
@@ -1134,15 +1169,15 @@ block, on top of the two above:
 | wrench vs an independent sum; lands only on padded bodies; deterministic | 1.8e-15 relative |
 | vertical sweep through the surface | 0.70 N step against a 2.24 N bound |
 | horizontal sweep across terrain | 0 N over 20 m |
-| **elastic force is exactly `-∇U`**, by finite-differencing the potential | 1.4e-9 relative, 153 loaded states |
-| terrain gradient vs central differences of its own height | exact |
+| **elastic force is exactly `-∇U`**, by finite-differencing the potential | 1.5e-9 relative, 143 loaded states |
+| terrain is a true signed distance (three ways; see [Profile terrain](#profile-terrain)) | exact |
 | passivity, friction cone `\|f_t\| ≤ μ·f_n`, and `f_t ⊥ n̂` | exact |
 
-The horizontal sweep is aimed at terrain that does not exist yet. On a plane it
-is trivially zero, which is the point of writing it now: when a sampled grid
-arrives, bilinear interpolation gives C0 heights and therefore a normal
-direction that snaps at every cell edge, and this is the check that will reject
-it and force a bicubic.
+The horizontal sweep was written for terrain that did not exist yet, and now
+does: it walks the whole surface at a fixed depth and bounds each force step by
+how far the *constructed* normal turned over it, so a normal that snaps — a
+bilinear grid's cell edge, or an evaluator picking the wrong feature — fails it.
+On a plane it is still exactly zero.
 
 **Not validated against Chrono, and not for the sprocket's reason.** Flat rigid
 ground *is* reproducible there, but Chrono's contact is its own penalty model
@@ -1161,8 +1196,9 @@ default*, which would forfeit the random-state testability the whole harness res
 on. It exists now as an opt-in mode, tested along trajectories instead. See
 [Holding on a slope](#holding-on-a-slope). Sphere-against-
 terrain — the honest replacement for `hmmwv`'s four shaker posts and `distance`
-"tire" rods — reintroduces exactly the gradient subtlety the vertical-gap point
-formulation avoids, so it waits.
+"tire" rods — is no longer blocked on the gradient question, since the signed
+distance makes a sphere just a point with `d - r`. It waits on the tire model,
+not on the terrain.
 
 The fidelity gap that stood here — the belt wrapping only the two `end` pulleys,
 leaving m113's road wheels 0.22 m through the lower run for the settle to relax —
@@ -1313,7 +1349,7 @@ sprockets locked, `m113` slides down at a steady **1.7 cm/s**, 0.20 m in 12 s.
 Holding needs force at zero velocity, which means **state**, and the ground law
 now has an opt-in mode that keeps some.
 
-**The law: an elastoplastic anchor.** Each pad corner remembers where it stuck,
+**The law: an elastoplastic anchor.** Each pad sample remembers where it stuck,
 `a`, and a tangential spring-damper pulls it back:
 
 ```
@@ -1367,8 +1403,10 @@ guarantee holds only if that mass is what the impulse actually moves. The slip i
 1/m = 1/m_shoe + n/m_rim,     1/m_rim = 1/m_roller + R²/I_axle
 ```
 
-Here `n` is the number of pins sharing the rim; it is 1 for the face law, whose
-weights are a partition of unity. Sizing against the shoe alone, as the idler had
+Here `n` is the number of pins sharing the rim. For the face law it is the sum of
+the shoes' pressure shares on that wheel, floored at 1: one along a run or over a
+crest, up to two where the band wraps the wheel and each chord carries its own
+patch. Sizing against the shoe alone, as the idler had
 been, overshoots by `m_shoe/m_pair`. Five pins on a rim with 17 kg of spin
 inertia put that near 6, so the slip multiplier saturated at about −5 and the
 friction locked into a ±5 kN alternation every step. Nothing caught it: the mean
@@ -1402,12 +1440,15 @@ before it measured anything:
 
 | on `m113` | patch slip |
 | --- | --- |
-| 15°, braked, **anchored** | **6.4e-5 m/s** at 4 s, 1.1e-5 by 8 s, shoes within ±0.3 mm |
+| 15°, braked, **anchored** | **6.7e-5 m/s** at 4 s, 7.0e-6 by 8 s, shoes within ±0.3 mm |
 | 15°, braked, regularized | 1.66e-2 m/s, steady |
 | gate | 5e-4 m/s: 8x above the first, 33x below the second |
 
-The other two banded models hold too: `track_demo` at 8.6e-6 m/s, and `track_min`
+The other two banded models hold too: `track_demo` at 5.8e-6 m/s, and `track_min`
 at 1.0e-4 m/s, which is the thinnest margin at 5x. Its patch is five shoes.
+(These are on the signed-distance ground law of [Profile terrain](#profile-terrain);
+on a slope it is the true distance where the old vertical gap was `1/cos θ` of it,
+which moved m113 from 6.4e-5 and track_demo from 8.6e-6.)
 
 `src/contact/main.c` checks the same law on a single point mass, which is the
 analytic version of the slope test:
@@ -1423,14 +1464,17 @@ can't be told apart. The vibration runs well below the normal mode on purpose: a
 5 Hz, against `m113`'s 5.6 Hz, the point bounces clear and slides 3 mm/s, which is
 correct physics and not what the check is asking.
 
-**Not glossed.** The parked run uses **80%** of its single-step energy bound
-(0.0066 J against 0.0083 J), against 4% for the flat settle. This is truncation,
-not injection:
+**Not glossed.** The parked run uses **67%** of its single-step energy bound
+(0.0056 J against 0.0083 J), against 3% for the flat settle. It was 80% on the
+vertical-gap law. This is truncation, not injection:
 
-- Halving `dt` takes it to 0.0011 J, and quartering it takes it to 0.
+- Halving `dt` takes it to 0.00034 J.
 - It is independent of `kt`, as Verlet's error on a loaded spring should be: the
   stored energy goes as `f²/kt` while `ω²` goes as `kt`.
 - It ignores μ and the brake.
+
+(The last two were measured on the vertical-gap law, which on this plane differs
+only by a constant factor in normal stiffness.)
 
 The bound is relative to kinetic energy, and a parked vehicle has very little of
 it while its anchor springs hold ~14 J. The bound was not loosened, but the margin
@@ -1446,6 +1490,201 @@ build\sim_m113.exe ..\models\m113.mech --slope 15 --fric reg
 ```
 
 `--slope` locks the sprockets. `--time` lengthens the run past the gate's 4 s.
+
+## Profile terrain
+
+Half-rounds and step climbs are the obstacles a tracked vehicle is tested over,
+and neither fit the ground as it was. A height field `h(x,y)` cannot have a
+vertical face. And a pad seen as its four corners cannot feel a lip under its
+middle: the corners are 0.12 m apart on m113, and a step's edge pressing into the
+face between them touched nothing, so the pad sank onto it unopposed. This
+section fixes the terrain side of both. The driven runs below then found the
+next limit in the band, where a road wheel fell through any crest the band was
+draped over, and the end of the section fixes that too.
+
+**The terrain is a signed distance now, for every kind.** A `profile` is a 2D
+section in world x-z, extruded along y: vertices walked from `x = -∞` to `+∞`
+with the solid on the right, each reached by a segment or an arc, and level rays
+out to infinity at both ends. Vertical faces and overhangs are allowed.
+
+```
+ground
+profile
+fillet 0.02          # rounds every line-line corner
+pt  1.0 -0.55
+pt  1.0 -0.25        # a 0.3 m step face
+arc 2.0 -0.25 0.5    # an arc of radius 0.5; r > 0 bulges up, r < 0 down
+```
+
+`modelTerrainBuild` turns that into rays, segments and arcs, inserting a fillet at
+every line-line corner. `terrainProfileSdf` takes the minimum over each
+primitive's interior (a foot that lands strictly on it, signed by its own
+geometry) and over each junction vertex. A vertex is signed by its
+**pseudo-normal**, the sum of the outward normals either side, which is the
+correct side test for a point whose nearest surface point is a corner. A plane is
+`d = n·p - d₀`. On flat ground that is the vertical gap bit for bit, so every flat
+run is unchanged to the last digit. On a slope it is the true distance, where the
+vertical gap was `1/cos θ` of it. The force law above is written once, against
+`d` and `∇d`.
+
+**The price is the medial axis.** Inside the solid, points equidistant from two
+features form a ridge where `d` is continuous but `∇d` jumps. At a sharp
+*convex* corner, such as a step's lip, the ridge reaches the surface: a pad
+pressed into the lip sees its contact normal swing through 90° as it crosses
+the bisector. `U` stays continuous, so the law stays conservative; only the
+force direction jumps. The cure is geometric. A fillet of radius `r` moves the
+ridge to depth `r`, and any contact shallower than that sees a smooth normal.
+Real step edges are not sharp either. Concave corners, such as a step's base,
+have no ridge on the solid side.
+
+**Checked three ways that d is a true distance**, on the model's own terrain and
+on a built-in course with one of everything: a half-round, a step up, a deeper
+step down, a dip, a ramp and an overhang. The course is checked twice, sharp and
+filleted, for every padded model.
+
+| check | catches | m113 |
+| --- | --- | --- |
+| `∇d` vs central differences of `d` | a normal that is not `d`'s gradient | 1.0e-9 sharp, 1.9e-9 filleted |
+| `\|∇d\| = 1` | a `d` consistent with its normal but not a distance (the vertical gap of a slope) | 2.2e-16 |
+| `d` vs brute force: distance to a 0.2 mm sampling of the boundary, sign by ray-casting parity | a wrong nearest feature, a wrong pseudo-normal sign, an arc sector admitting the wrong side. None of these is visible to the first two, since a wrong feature is still a good distance to *something* | 4e-7 m, sign exact |
+| force along the surface at fixed depth, each step bounded by the turn of the *constructed* normal | a normal that snaps | 0.26 of the bound; steps over the 5 (sharp) or 2 (filleted) convex corners where it genuinely jumps |
+
+The walk along the surface stops short of each sharp convex corner by
+`depth / tan(α/2)`, where α is the interior angle. That is where the inset path
+meets the corner's ridge. The margin is geometric on purpose: excluding points
+where "the evaluator says the nearest feature changed" would excuse exactly the
+bug being hunted.
+
+**Pads are a weighted grid now.** `pad <z> <lx> <ly> [nx ny]` samples the face on
+an `nx × ny` grid, ends included, with trapezoid weights scaled to sum to 4. `kn`,
+`mEff` and `mImpulse` stay *per corner-equivalent*. A sample of weight `w` gets
+`w` times each, and since `c = 2ζ√(k·m)` is linear when `k` and `m` scale
+together, every damper and friction impulse scales by `w` too. The default 2 × 2
+is the four corners with `w = 1`, bitwise the old law. Each shoe is culled first
+by its pad centre's distance against the radius of its samples. That cull is
+**exact**, not a heuristic, because a true distance is 1-Lipschitz, and it keeps
+a fine grid from costing anything on the upper run.
+
+What a grid changes, asserted in `src/contact/main.c`:
+
+- **Force: nothing.** The pressure under a rigid pad on a plane is linear, the
+  rule is exact for linear, and every grid matches the 2 × 2 force to 3e-16.
+- **Pitch and roll stiffness: exactly `1 + 2/(n-1)²` times the elastic
+  foundation's**, asserted to 4e-12. The moment integrand is quadratic. **Four
+  corners are three times as stiff in pitch and roll as the foundation they
+  approximate**, which nobody had stated before, and a finer grid relaxes that
+  towards 1.
+- **What it can see.** A pad pitched 8° over a sharp lip, centred on it, 4 mm in.
+  The contact patch is a 28 mm tent in the middle of a 120 mm face:
+
+| m113 pad grid | sample spacing | force seen, centred | sliding the lip across one spacing |
+| --- | --- | --- | --- |
+| 2 × 2 (default) | 120 mm | **0** | — |
+| 5 × 2 | 30 mm | 0 | 0 – 2.34 |
+| 9 × 2 | 15 mm | 0.64 | 0.64 – 1.64 |
+| 16 × 2 | 8 mm | 1.27 | 0.88 – 1.27 |
+
+That is the honest state of it. A grid **sees** the lip, which the corners never
+did. But a feature narrower than about three sample spacings is felt
+**lumpily**, rising and falling as it passes between samples. The law stays
+exactly conservative (every sample is), so the lumps cost no energy, but a pad
+sliding over a lip at 1 m/s on a 16 × 2 grid feels ±20% ripple at 125 Hz. The
+fix for that is to integrate the penetration along each pad line exactly, which
+the extruded profile makes a 1D problem. It is not done here.
+
+**Running a vehicle on a course.** Three flags on `sim_<model>.exe`:
+
+```
+build\sim_m113.exe ..\models\m113.mech --ground ..\models\courses\step.ground --drive 1500 --time 8 --pad 9 2
+```
+
+- `--ground <file>` replaces the model's terrain with a file holding just a
+  `ground` block (`modelLoadGround`, the same parser as the block in a `.mech`).
+  It keeps the vehicle's `kn` and `mu` unless the file gives its own.
+  `models/courses/` has a 0.2 m half-round and a 0.3 m filleted step, placed
+  ahead of m113.
+- `--pad <nx> <ny>` refines every pad. The grid is the vehicle's, but how fine
+  it must be is the terrain's question.
+- `--drive <N·m>` puts a constant torque on each drive sprocket through its own
+  `tau` slot, eased in after half a second. Its work is counted as an **input**
+  in the energy budget, so the no-rise gate keeps its meaning: total energy
+  minus drive work must still never rise by more than truncation. A driven run
+  is not at rest, so it drops the at-rest gates (weight on the ground, patch
+  slip). It keeps momentum, the period-2 check, band crush and energy.
+
+**What the driven runs found.** Two things, and neither was in the terrain code.
+
+- **Course `kn` is not vehicle `kn`.** m113's 1.1e5 per corner is sized for its
+  weight spread over ~150 corner-equivalents on flat ground. Driven at the step
+  with it, the pads sank **0.11 m** into the lip. Concentrated load wants a rigid
+  obstacle's stiffness, so both courses declare `kn 1e6`, which holds the step
+  to about a centimetre. It costs some step size, because the run-in shares it:
+  accuracy `dt` 1.48e-4 against 1.87e-4.
+- **The road-wheel face law loses a wheel at a convex bend.** At 3000 N·m on the
+  soft step, m113 climbed the step (hull up 0.36 m, pitch peaking at 11.6°
+  nose-up, energy within its input-work budget at 97% of the bound). But it did
+  so by arriving at 2 m/s and launching. Driven slowly onto either obstacle, it
+  stalls: the band bends *convexly* over the lip or the bump, a road wheel comes
+  down on the bend, and the wheel **drops through the band**. The band-crush gate
+  reads 0.15–0.21 m against its 0.061 m limit.
+
+  The cause was `trkFaceForce`'s weights. They were a partition of unity across
+  a joint only along a **straight** run, where shoe `i+1`'s `x` is shoe `i`'s
+  minus `linkLen`. At a convex bend the wheel centre projects past the end of
+  *both* shoes, both weights fade to zero, and nothing holds the wheel up. On the
+  step, road wheel 2 came down on a 23° crest with its axle 37 mm past one shoe's
+  end and 64 mm short of the next one's start. The two weights read 0.002 and 0,
+  and it sank 0.18 m. At a concave bend, where the band wraps a wheel, the same
+  mismatch overlapped the weights instead. Flat ground never bends the lower run
+  convexly under a wheel, and every face check posed an axle against a single
+  shoe, so nothing could reach it.
+
+**The fix: a contact patch, not a weight.** The road wheel is now carried by the
+band's running surface wherever it is pressed: a Winkler layer on every face,
+integrated along the band, with the depth at each point taken as its power
+`(R² − ρ²)/2R` with respect to the wheel (see [Track contact](#track-contact) and
+the note above `trkFaceForce`). Each shoe holds the part of the patch on its own
+face, so there is no weight to fade. Over a crest the two shoes between them hold
+the region round the apex, and the wheel rests on the joint the way a cylinder
+rests on an edge. Three alternatives were weighed and set aside:
+
+- *Share the weight by a coordinate measured along the joint's bisector.* That
+  makes the weights telescope at any bend, but it assigns the wheel instead of
+  measuring it. A wheel wrapped by several chords sits at the bisector of every
+  joint, so each chord gets ¼ of the support it actually carries. Depth is still
+  measured to each face's infinite *line*, so over a crest the wheel hovers
+  `R(1/cos φ − 1)` above the apex: 11 mm at a 30° bend.
+- *Distance to the nearest point of the band.* That is exact for a wheel on a
+  single surface or a crest, but over a trough the nearest face switches at the
+  bisector and the force direction jumps by the bend angle, which is not smooth.
+- *Each face's own tangent parabola to the gap*, `δ − s²/2R`. It is the same
+  closed form, but it is each face's private approximation to the circle, and it
+  is worst exactly where faces meet. From the far side of a 40° crest it put the
+  apex 9 mm too deep and the support 2.5× too high. The power of the point is that
+  same parabola made exact.
+
+What it does to a wheel, measured on m113's road wheel under its 1.11e4 N static
+share: **4.44 mm** deep on the flat, unchanged; **10.0 mm** on a 23° crest and
+**13.3 mm** on a 40° one, softer because an edge is softer than a face, and then
+it holds. Across crests and troughs to 40° and 15 mm deep, the law is within 3%
+in magnitude and 0.14° in direction of the plain gap integrated with no series.
+That is the same 3% as on a straight run, so the bend adds nothing to it. The
+least support over a trough is 0.74 of `kn·δ`, where the exact circle reads
+0.72: the nearest face's normal tilts away from where the other face pushes.
+
+| driven 8 s at 1500 N·m, 9 × 2 pads | before | after |
+| --- | --- | --- |
+| `step.ground` (0.3 m step) | stalls at the lip, hull +2.24 m; band-crush gate **0.152 m** against 0.061: FAIL | climbs it: hull +4.92 m, ending 0.31 m above its ride height before the step, pitch peaking 9.2° nose up; final band depth 5.7 mm, peak 20.9 mm while on the lip; energy rises 0 against a 1.51 J bound: PASS |
+| `halfround.ground` (0.2 m half-round) | stalls on the bump, hull +2.67 m; band-crush gate **0.200 m**: FAIL | crosses it at 1.5 m/s, hull rising 0.29 m at 6.5° nose up and coming back down, then +15.99 m by the end; peak band depth 23.0 mm; worst energy rise 7.3 J against a 14.1 J bound: PASS |
+
+Flat ground does not see the change. The m113 gate reads the same settled ground
+load (1.115e5 N, 0.37% off weight), band depth (4.9 mm) and momentum (1.1e-5).
+The worst single-step energy rise moves 0.000556 → 0.000430 J, and the parked
+15° hold 0.00558 → 0.00555 J against its 0.0083 J bound, with patch slip
+6.3e-5 → 6.7e-5 m/s. The face pressure shares sum to exactly 1 along a straight
+run, so only the handover width changes, from the old fade's fixed 38 mm to the
+patch's 52 mm at the static deflection. Where the band wraps the end road wheels
+on flat ground, the overlap now follows the geometry rather than a fade width.
 
 ## Force elements and points of interest
 

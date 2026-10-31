@@ -1,0 +1,37 @@
+# A vertical step 0.3 m high across the path, its lip and base rounded to
+# 20 mm. Half of m113's rated 0.61 m vertical-obstacle height: a step the
+# vehicle should climb by riding its front span up the lip.
+#
+# The fillet is not cosmetic. A sharp lip puts the solid's medial axis on the
+# surface, so a pad pressed into it would see its contact normal swing through
+# 90 degrees across the bisector; rounded, the normal is smooth for any
+# penetration under 20 mm (see src/contact/terrain.h).
+#
+# kn IS A RIGID OBSTACLE'S, not the vehicle's. m113's own 1.1e5 per corner is
+# sized for its weight spread over ~150 corner-equivalents on flat ground;
+# concentrated on a lip it let the pads sink 0.11 m into the step. 1e6 holds
+# that to about a centimetre, and it costs a smaller step (accuracy dt 1.48e-4
+# against 1.87e-4) because the run-in shares the same stiffness.
+#
+# Placed for m113, whose sprocket (and front of the band) is at x = 0, with
+# ground at z = -0.55: the face is 1.0 m ahead.
+#
+#   sim_m113.exe ..\models\m113.mech --ground ..\models\courses\step.ground --drive 1500 --time 8 --pad 9 2
+#
+# CLIMBED, at 1500 N.m and 9 x 2 pads over 8 s: hull +4.92 m forward, ending
+# 0.31 m above its ride height before the step -- on top of it -- with pitch
+# peaking at -9.2 deg (nose up), band face depth 20.9 mm at worst while
+# a road wheel rides the lip and 5.7 mm at the end (crush gate 61 mm). It used to
+# stall here: the band bends convexly over the lip under the second road wheel,
+# and the old face law's per-shoe weights -- a partition of unity only along a
+# straight run -- both faded to zero there, so the wheel dropped 0.15 m through
+# the band and the vehicle hung on the lip. The wheel is now carried by a contact
+# patch integrated along the band, which rests it on the joint. See README,
+# "Profile terrain".
+
+ground
+profile
+fillet 0.02
+pt 1.0 -0.55
+pt 1.0 -0.25             # the face; level run-out on top from here
+kn 1e6

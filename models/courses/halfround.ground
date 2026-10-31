@@ -1,0 +1,25 @@
+# A half-round across the path: a semicircle of radius 0.2 m lying on level
+# ground, its axis along y, so it spans both tracks at once. The classic ride
+# obstacle -- it is what a vehicle's suspension and track wrap are tested
+# against for vertical input.
+#
+# kn is a rigid obstacle's, not the vehicle's: see step.ground for why.
+#
+# Placed for m113, whose sprocket (and front of the band) is at x = 0, with
+# ground at z = -0.55: the near foot is 1.3 m ahead, so a parked vehicle
+# starts clear of it and has to be driven onto it.
+#
+#   sim_m113.exe ..\models\m113.mech --ground ..\models\courses\halfround.ground --drive 1500 --time 8 --pad 9 2
+#
+# CROSSED, at 1500 N.m and 9 x 2 pads over 8 s: arriving at 1.5 m/s, the hull
+# rises 0.29 m above its ride height at 6.5 deg nose up and comes back down,
+# with the ground carrying it throughout; +16.0 m forward by the end, band face
+# depth 23.0 mm at worst on the bump (crush gate 61 mm). It used to stall, for the reason given in step.ground: the band wraps
+# the half-round convexly under a road wheel, the old face law lost the wheel
+# there, and it dropped 0.20 m through the band onto the bump.
+
+ground
+profile
+pt  1.3 -0.55
+arc 1.7 -0.55 0.2        # radius 0.2 over a 0.4 chord: the full semicircle
+kn 1e6

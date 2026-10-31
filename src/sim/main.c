@@ -142,8 +142,6 @@ static double bandWorstPenetration( const Model *mdl, const TrackContactParams *
     *nLoaded = 0;
     for ( int t = 0 ; t < mdl->ntrack ; t++ ) {
         const ModelTrack *tr = &mdl->track[t];
-        double runZ = tr->padZ + tr->thickness;
-        double fade = prm->faceFade * tr->linkLen;
         for ( int r = 0 ; r < tr->nroller ; r++ ) {
             const ModelTrackRoller *ro = &tr->roller[r];
             int s = ro->body;
@@ -156,20 +154,16 @@ static double bandWorstPenetration( const Model *mdl, const TrackContactParams *
             // face -- and its PINS are not constrained at all, sitting a chord's
             // worth OUTSIDE the pitch circle by construction. Measuring them
             // against the circle would report a large penetration for a wheel
-            // resting exactly where it should.
+            // resting exactly where it should. Nor is it the depth below the
+            // face's LINE: over a convex joint the axle is past the end of both
+            // shoes, and the line depth reads the wheel as buried in a face that
+            // stops short of it. trkFaceDepth is the deepest point of the face
+            // itself, which there is the apex.
             if ( !ro->isEnd ) {
                 for ( int i = 0 ; i < tr->shoes ; i++ ) {
-                    int j = tr->shoe0 + i;
                     double Ej[3][3], rw[3], rel[3], cc[3];
-                    for ( int a = 0 ; a < 3 ; a++ ) for ( int e = 0 ; e < 3 ; e++ ) Ej[a][e] = Xa[j][a][e];
-                    xformOrigin( Xa[j], rw );
-                    for ( int k = 0 ; k < 3 ; k++ ) rel[k] = c[k] - rw[k];
-                    for ( int k = 0 ; k < 3 ; k++ )
-                        cc[k] = Ej[k][0]*rel[0] + Ej[k][1]*rel[1] + Ej[k][2]*rel[2];
-                    double dd = cc[2] - runZ;
-                    if ( dd <= 0 ) continue;
-                    if ( trkFaceW( cc[0], tr->linkLen, fade, NULL ) <= 0 ) continue;
-                    double delta = ro->radius - dd;
+                    trkFaceAxle( Xa, tr->shoe0 + i, c, Ej, rw, rel, cc );
+                    double delta = trkFaceDepth( tr, ro, cc );
                     if ( delta > worst ) worst = delta;
                     if ( delta > 0 ) (*nLoaded)++;
                 }
@@ -193,15 +187,17 @@ static double bandWorstPenetration( const Model *mdl, const TrackContactParams *
     return worst;
 }
 
-// Worst penetration of any shoe pad into the terrain, and how many pad corners
-// are loaded. Mirrors bandWorstPenetration; the loaded count is what the
-// realized ground damping ratio is computed from (see groundContactDefaults).
-static double groundWorstPenetration( const Model *mdl, const double *q, int *nLoaded ) {
+// Worst penetration of any shoe pad sample into the terrain, and the loaded
+// contact WEIGHT -- in corner-equivalents, so a 2 x 2 pad counts its corners
+// exactly as before and a finer one counts the same area the same way.
+// Mirrors bandWorstPenetration; the loaded weight is what the realized ground
+// damping ratio is computed from (see groundContactDefaults).
+static double groundWorstPenetration( const Model *mdl, const double *q, double *wLoaded ) {
     static double Xa[ MODEL_MAX_BODIES ][6][6], vb[ MODEL_MAX_BODIES ][6];
     static double qd0[ MODEL_MAX_V ];
 
     double worst = 0;
-    *nLoaded = 0;
+    *wLoaded = 0;
     if ( !mdl->ground.has ) return 0;
 
     memset( qd0, 0, mdl->nv * sizeof *qd0 );
@@ -214,15 +210,14 @@ static double groundWorstPenetration( const Model *mdl, const double *q, int *nL
             int j = tr->shoe0 + i;
             double r[3];
             xformOrigin( Xa[j], r );
-            for ( int c = 0 ; c < 4 ; c++ ) {
-                double tl[3], p[3], h, hx, hy;
-                gndPadCorner( tr, c, tl );
-                for ( int k = 0 ; k < 3 ; k++ )
-                    p[k] = r[k] + Xa[j][0][k]*tl[0] + Xa[j][1][k]*tl[1] + Xa[j][2][k]*tl[2];
-                if ( !terrainAt( &mdl->ground.terrain, p[0], p[1], &h, &hx, &hy ) ) continue;
-                double g = h - p[2];
+            for ( int c = 0 ; c < gndPadSamples( tr ) ; c++ ) {
+                double tl[3], p[3], w, d, n[3];
+                gndPadSample( tr, c, tl, &w );
+                gndShoePoint( Xa[j], r, tl, p );
+                if ( !terrainSdf( &mdl->ground.terrain, p, &d, n ) ) continue;
+                double g = -d;
                 if ( g > worst ) worst = g;
-                if ( g > 0 ) (*nLoaded)++;
+                if ( g > 0 ) *wLoaded += w;
             }
         }
     }
@@ -241,6 +236,9 @@ static double gSlopeDeg = 0;
 static int    gFric = -1;                // -1 = default, 0 = regularized, 1 = anchored
 static int    gSingle = 0;
 static double gTime = 0;                 // --time <s>: run length; 0 = the gate's 4 s
+static const char *gGroundPath = 0;      // --ground <file>: a course replacing the model's ground
+static double gDrive = 0;                // --drive <N.m>: sprocket torque, a single driven run
+static int    gPadNx = 0, gPadNy = 0;    // --pad <nx> <ny>: override every pad's sample grid
 
 // ---------------------------------------------------------------------------
 // Optional per-step trace of the settling run.
@@ -275,11 +273,38 @@ static void traceHeader( FILE *f, const Model *mdl, const char *path, double dt,
     for ( int k = 0 ; k < 3 ; k++ ) gMag += mdl->gravity[k] * mdl->gravity[k];
     fprintf( f, "# model=%s dt=%.6e mass_kg=%.6g weight_N=%.6g tracks=%d\n",
              path, dt, mTotal, mTotal * sqrt( gMag ), mdl->ntrack );
-    // The terrain, so a band snapshot can draw the ground it is standing on.
-    if ( mdl->ground.has && mdl->ground.terrain.kind == TERRAIN_PLANE )
+    // The terrain, so a band snapshot can draw the ground it is standing on. A
+    // profile goes out as its built primitives tessellated into a polyline --
+    // fillets and arcs included, so what is drawn is what the law saw -- with
+    // the end rays run out 20 m.
+    const ModelTerrain *tn = &mdl->ground.terrain;
+    if ( mdl->ground.has && tn->kind == TERRAIN_PLANE )
         fprintf( f, "# terrain plane n=%.6g;%.6g;%.6g d=%.6g\n",
-                 mdl->ground.terrain.n[0], mdl->ground.terrain.n[1],
-                 mdl->ground.terrain.n[2], mdl->ground.terrain.d );
+                 tn->n[0], tn->n[1], tn->n[2], tn->d );
+    if ( mdl->ground.has && tn->kind == TERRAIN_PROFILE ) {
+        fprintf( f, "# terrain polyline pts=" );
+        for ( int i = 0 ; i < tn->nprim ; i++ ) {
+            const ModelTerrainPrim *p = &tn->prim[i];
+            if ( p->kind == PRIM_RAY ) {
+                double s = p->rayEnd ? 20.0 : -20.0;
+                if ( !p->rayEnd ) fprintf( f, "%.6g:%.6g;", p->a[0] + s*p->t[0], p->a[1] + s*p->t[1] );
+                fprintf( f, "%.6g:%.6g", p->a[0], p->a[1] );
+                if ( p->rayEnd ) fprintf( f, ";%.6g:%.6g", p->a[0] + s*p->t[0], p->a[1] + s*p->t[1] );
+                else fprintf( f, ";" );
+            } else if ( p->kind == PRIM_LINE ) {
+                fprintf( f, "%.6g:%.6g;", p->b[0], p->b[1] );
+            } else {
+                double ux = p->a[0] - p->c[0], uz = p->a[1] - p->c[1];
+                double th0 = atan2( uz, ux );
+                int nseg = 2 + (int)( fabs( p->dth ) / ( 3.14159265358979323846 / 36 ) );
+                for ( int k = 1 ; k <= nseg ; k++ ) {
+                    double th = th0 + p->dth * k / nseg;
+                    fprintf( f, "%.6g:%.6g;", p->c[0] + p->r * cos( th ), p->c[1] + p->r * sin( th ) );
+                }
+            }
+        }
+        fprintf( f, "\n" );
+    }
     for ( int t = 0 ; t < mdl->ntrack ; t++ ) {
         const ModelTrack *tr = &mdl->track[t];
         fprintf( f, "# track %s shoes=%d linkLen=%.6g padZ=%.6g thickness=%.6g radii=",
@@ -331,11 +356,12 @@ static void traceRow( FILE *f, const Model *mdl, const TrackContactParams *prm,
     double pitch = asin( -s2 )              * 180.0 / M_PI;
     double yaw   = atan2( R[1][0], R[0][0] ) * 180.0 / M_PI;
 
-    int nBand, nGnd;
+    int nBand;
+    double nGnd;
     double penBand = bandWorstPenetration( mdl, prm, q, &nBand );
     double penGnd  = groundWorstPenetration( mdl, q, &nGnd );
 
-    fprintf( f, "%.6f,%.4f,%.6f,%.6f,%.6f,%.4f,%.4f,%.4f,%.6g,%.6g,%.6g,%.6g,%d,%.6g,%d",
+    fprintf( f, "%.6f,%.4f,%.6f,%.6f,%.6f,%.4f,%.4f,%.4f,%.6g,%.6g,%.6g,%.6g,%d,%.6g,%.6g",
              t, gain, c[0], c[1], c[2], roll, pitch, yaw,
              fGnd[3], fGnd[4], fGnd[5], penBand, nBand, penGnd, nGnd );
     for ( int tr_i = 0 ; tr_i < mdl->ntrack ; tr_i++ ) {
@@ -354,17 +380,16 @@ static void traceRow( FILE *f, const Model *mdl, const TrackContactParams *prm,
     fprintf( f, "\n" );
 }
 
-// Whether any pad corner of shoe j is into the terrain, from a given set of
+// Whether any pad sample of shoe j is into the terrain, from a given set of
 // transforms (groundWorstPenetration's test, without its own kinematics pass).
 static int shoeOnGround( const Model *mdl, const ModelTrack *tr, double Xa[][6][6], int j ) {
     double r[3];
     xformOrigin( Xa[j], r );
-    for ( int corner = 0 ; corner < 4 ; corner++ ) {
-        double tl[3], p[3], h, hx, hy;
-        gndPadCorner( tr, corner, tl );
-        for ( int k = 0 ; k < 3 ; k++ )
-            p[k] = r[k] + Xa[j][0][k]*tl[0] + Xa[j][1][k]*tl[1] + Xa[j][2][k]*tl[2];
-        if ( terrainAt( &mdl->ground.terrain, p[0], p[1], &h, &hx, &hy ) && h - p[2] > 0 ) return 1;
+    for ( int c = 0 ; c < gndPadSamples( tr ) ; c++ ) {
+        double tl[3], p[3], w, d, n[3];
+        gndPadSample( tr, c, tl, &w );
+        gndShoePoint( Xa[j], r, tl, p );
+        if ( terrainSdf( &mdl->ground.terrain, p, &d, n ) && d < 0 ) return 1;
     }
     return 0;
 }
@@ -379,10 +404,13 @@ typedef struct {
     int    anchored;     // ground friction: 1 = anchored (holds), 0 = regularized
     int    brake;        // lock the drive sprockets (a parked vehicle)
     int    gateCreep;    // assert the settled creep rate (the slope-hold gate)
+    double drive;        // torque on each drive sprocket, N.m, eased in after
+                         // the settle; 0 = none. A driven run is not at rest,
+                         // so it drops the at-rest gates (see runTrackSim)
 } TrackRun;
 
 // RIGIDLY ROTATE the whole initial state, and the terrain with it, by deg
-// about a y axis through the terrain under the base origin. Pitching the
+// about a y axis through the terrain point nearest the base origin. Pitching the
 // ground under a vehicle that was authored on the flat would start it buried
 // at one end and hanging at the other; rotating EVERYTHING instead keeps the
 // design pose exactly as close to equilibrium as it was, and leaves gravity --
@@ -404,12 +432,11 @@ static int tiltTrackModel( Model *m, double *q, double deg ) {
     double Rs[3][3] = { { cs, 0, sn }, { 0, 1, 0 }, { -sn, 0, cs } };
     double qs[4] = { cos( 0.5*th ), 0, sin( 0.5*th ), 0 };
 
-    double h, hx, hy;
-    if ( !terrainAt( &m->ground.terrain, 0, 0, &h, &hx, &hy ) ) {
+    double c[3], o[3] = { 0, 0, 0 };
+    if ( !terrainFoot( &m->ground.terrain, o, c ) ) {
         printf( "sim: FAIL: --slope needs a terrain to tilt\n" );
         return 1;
     }
-    double c[3] = { 0, 0, h };
 
     denseKinematics( m, q, qd0, X0, vb );
 
@@ -429,14 +456,12 @@ static int tiltTrackModel( Model *m, double *q, double deg ) {
         for ( int k = 0 ; k < 3 ; k++ ) pos[k] = c[k] + r[k] - b->tree[k];
     }
 
-    // Plane n.p = d, carried round the same axis: n' = Rs n, and a point p on
-    // it lands at c + Rs(p - c), so d' = n'.c + d - n.c.
-    ModelTerrain *tn = &m->ground.terrain;
-    double n1[3], nc = 0, n1c = 0;
-    for ( int k = 0 ; k < 3 ; k++ ) n1[k] = Rs[k][0]*tn->n[0] + Rs[k][1]*tn->n[1] + Rs[k][2]*tn->n[2];
-    for ( int k = 0 ; k < 3 ; k++ ) { nc += tn->n[k] * c[k]; n1c += n1[k] * c[k]; }
-    tn->d = n1c + tn->d - nc;
-    for ( int k = 0 ; k < 3 ; k++ ) tn->n[k] = n1[k];
+    // The terrain, carried round the same axis by the same rotation.
+    char err[ 256 ];
+    if ( terrainRotateY( &m->ground.terrain, c, th, err, sizeof err ) ) {
+        printf( "sim: FAIL: tilting the terrain: %s\n", err );
+        return 1;
+    }
 
     // The check: origin' = c + Rs(origin - c), and E' = E Rs^T (E maps base
     // to body, so rotating the body by Rs post-multiplies it by Rs^T).
@@ -504,7 +529,8 @@ static int runTrackSim( const Model *mdl, const char *path, const TrackRun *run 
     memset( &anchors, 0, sizeof anchors );
     if ( run->anchored ) gprm.anchors = &anchors;
 
-    int nLoaded0, nGnd0;
+    int nLoaded0;
+    double nGnd0;
     double pen0  = bandWorstPenetration( mdl, &prm, q, &nLoaded0 );
     double gpen0 = groundWorstPenetration( mdl, q, &nGnd0 );
 
@@ -637,6 +663,34 @@ static int runTrackSim( const Model *mdl, const char *path, const TrackRun *run 
         }
         printf( "sim: %s: parking brake on %d sprocket(s), %.3g N.m/rad\n", path, nBrake, brakeK[0] );
     }
+
+    // DRIVE: a constant torque on every drive sprocket, through its own tau
+    // slot, so the hull takes the reaction -- the simplest driveline there is,
+    // and enough to put a vehicle onto an obstacle. Eased in after the settle
+    // has had T_DRIVE0 to stand the vehicle up. Positive is forward: the
+    // sprocket's top moving +x, which is +q about the joint's +y axis.
+    //
+    // Its work goes into the energy budget as an INPUT, so the no-rise gate
+    // keeps its meaning: total energy minus the work the drive has done must
+    // still never rise by more than truncation. That is what would catch a
+    // contact law creating energy on a step face, which a driven run is the
+    // first thing in this harness to push a vehicle against.
+    const double T_DRIVE0 = 0.5, T_DRIVE_RAMP = 0.5;
+    int nDrive = 0, driveV[ 2 * MODEL_MAX_TRACKS ];
+    if ( run->drive != 0 ) {
+        for ( int t = 0 ; t < mdl->ntrack ; t++ )
+        for ( int r = 0 ; r < mdl->track[t].nroller ; r++ )
+            if ( mdl->track[t].roller[r].isDrive && nDrive < 2 * MODEL_MAX_TRACKS )
+                driveV[ nDrive++ ] = mdl->vidx[ mdl->track[t].roller[r].body ];
+        if ( nDrive == 0 ) {
+            printf( "sim: FAIL: --drive needs a drive sprocket, and this model has none\n" );
+            return 1;
+        }
+        printf( "sim: %s: drive %.4g N.m on %d sprocket(s), eased in over %.2f-%.2f s\n",
+                path, run->drive, nDrive, T_DRIVE0, T_DRIVE0 + T_DRIVE_RAMP );
+    }
+    double wIn = 0, maxPitch = 0, hull0[3], hullMin[3], hullMax[3];
+    for ( int k = 0 ; k < 3 ; k++ ) hull0[k] = hullMin[k] = hullMax[k] = q[ mdl->qidx[0] + 4 + k ];
     double mTotal = 0;
     for ( int i = 0 ; i < mdl->nbod ; i++ ) mTotal += mdl->body[i].mass;
 
@@ -786,6 +840,13 @@ static int runTrackSim( const Model *mdl, const char *path, const TrackRun *run 
         groundContactFext( mdl, &gprm, Xa, vb, fext, fGnd );
         for ( int b = 0 ; b < nBrake ; b++ )
             tau[ brakeV[b] ] = -brakeK[b] * ( q[ brakeQ[b] ] - brakeLock[b] ) - brakeC[b] * qd[ brakeV[b] ];
+        double drv = 0, wPre = 0;
+        if ( nDrive ) {
+            double xd = ( tm - T_DRIVE0 ) / T_DRIVE_RAMP;
+            xd = xd < 0 ? 0 : xd > 1 ? 1 : xd;
+            drv = run->drive * xd * xd * ( 3.0 - 2.0 * xd );
+            for ( int b = 0 ; b < nDrive ; b++ ) { tau[ driveV[b] ] = drv; wPre += qd[ driveV[b] ]; }
+        }
         fwd_dyn_crba( q, qd, tau, fext, act, qdd );
 
         // prm.dt / gprm.dt stay at the FULL DT and that is not an oversight.
@@ -803,7 +864,25 @@ static int runTrackSim( const Model *mdl, const char *path, const TrackRun *run 
         double beta = 20.0 * ( 1.0 - sm );
         if ( beta > 0 ) { double f = 1.0 - beta*DT; for ( int k = 0 ; k < mdl->nv ; k++ ) qd[k] *= f; }
 
+        // Drive work over the step: torque times the mean of the joint rate
+        // either side of the kick.
+        if ( nDrive ) {
+            double wPost = 0;
+            for ( int b = 0 ; b < nDrive ; b++ ) wPost += qd[ driveV[b] ];
+            wIn += drv * 0.5 * ( wPre + wPost ) * DT;
+        }
+
         simDrift( mdl, q, qd, 0.5 * DT );
+
+        {
+            const double *qh = q + mdl->qidx[0];
+            double pitch = asin( fmax( -1.0, fmin( 1.0, 2.0 * ( qh[0]*qh[2] - qh[3]*qh[1] ) ) ) );
+            if ( fabs( pitch ) > fabs( maxPitch ) ) maxPitch = pitch;
+            for ( int k = 0 ; k < 3 ; k++ ) {
+                hullMin[k] = fmin( hullMin[k], qh[4+k] );
+                hullMax[k] = fmax( hullMax[k], qh[4+k] );
+            }
+        }
 
         // Accumulated before the latch below, so gImp at latch time covers
         // exactly the steps whose forces acted before tRef. The midpoint
@@ -899,6 +978,7 @@ static int runTrackSim( const Model *mdl, const char *path, const TrackRun *run 
                 double dq = q[ brakeQ[b] ] - brakeLock[b];
                 e += 0.5 * brakeK[b] * dq * dq;
             }
+            e -= wIn;                            // the drive's work is an input
             if ( ke > keScale ) keScale = ke;
             if ( ePrev != 0 && e > ePrev ) {
                 double rise = e - ePrev;
@@ -917,7 +997,8 @@ static int runTrackSim( const Model *mdl, const char *path, const TrackRun *run 
                 path, traceRows, traceStride, traceStride * DT, gTracePath );
     }
 
-    int nLoaded1, nGnd1;
+    int nLoaded1;
+    double nGnd1;
     double pen1  = bandWorstPenetration( mdl, &prm, q, &nLoaded1 );
     double gpen1 = groundWorstPenetration( mdl, q, &nGnd1 );
 
@@ -943,9 +1024,9 @@ static int runTrackSim( const Model *mdl, const char *path, const TrackRun *run 
         double relW = W != 0 ? fabs( gAvg[2] - W ) / fabs( W ) : fabs( gAvg[2] );
         // zeta_eff = zeta * sqrt( n_loaded / npoint ); see groundContactDefaults.
         double zEff = mdl->ground.npoint > 0
-                    ? 0.3 * sqrt( (double)nGnd1 / mdl->ground.npoint ) : 0;
-        printf( "sim: %s: ground: penetration %.4f -> %.4f m, loaded pads %d -> %d of %d "
-                "(realized zeta %.3f)\n",
+                    ? 0.3 * sqrt( nGnd1 / mdl->ground.npoint ) : 0;
+        printf( "sim: %s: ground: penetration %.4f -> %.4f m, loaded pad weight %.4g -> %.4g of %d "
+                "corner-equivalents (realized zeta %.3f)\n",
                 path, gpen0, gpen1, nGnd0, nGnd1, mdl->ground.npoint, zEff );
         printf( "sim: %s: settled ground load %.4g N vs vehicle weight %.4g N (%.2f%% off); "
                 "lateral (%.3g, %.3g) N\n",
@@ -954,7 +1035,9 @@ static int runTrackSim( const Model *mdl, const char *path, const TrackRun *run 
         // the window, and this is a settling assertion, not a precision one.
         // A vehicle that never stood up, or one held up by a sign error, misses
         // by order 100%, not by 5.
-        if ( relW > 0.05 ) {
+        // Not on a driven run: a vehicle climbing or pitching over an obstacle
+        // is accelerating, and its mean ground load is not its weight.
+        if ( relW > 0.05 && run->drive == 0 ) {
             printf( "sim: FAIL: the ground is not carrying the vehicle's weight "
                     "(%.4g N against %.4g N) -- it has not settled or is not standing up\n",
                     gAvg[2], W );
@@ -1010,7 +1093,11 @@ static int runTrackSim( const Model *mdl, const char *path, const TrackRun *run 
     }
     double slip = -1;
     if ( nPatch > 0 && nWin[0] > 0 && nWin[1] > 0 ) {
-        const double *nrm = mdl->ground.terrain.n;   // plane: one normal
+        // Tangential to the terrain under the patch: its normal at the
+        // patch's mean position (a plane has one normal everywhere).
+        double pm[3], sd, nrm[3];
+        for ( int k = 0 ; k < 3 ; k++ ) pm[k] = pWin[1][k] / nWin[1];
+        terrainSdf( &mdl->ground.terrain, pm, &sd, nrm );
         double d[3], dn = 0, d2 = 0;
         for ( int k = 0 ; k < 3 ; k++ ) { d[k] = pWin[1][k] / nWin[1] - pWin[0][k] / nWin[0]; dn += d[k] * nrm[k]; }
         for ( int k = 0 ; k < 3 ; k++ ) { double tk = d[k] - dn * nrm[k]; d2 += tk * tk; }
@@ -1111,6 +1198,13 @@ static int runTrackSim( const Model *mdl, const char *path, const TrackRun *run 
     //     kinetic energy. A genuine energy-injecting force (a sign error, or
     //     the gated potential without its radial gradient, which is how this
     //     check earned its keep) shows up orders of magnitude above this.
+    if ( nDrive ) {
+        const double *qh = q + mdl->qidx[0];
+        printf( "sim: %s: drive: hull went %+.4f m in x and %+.4f m in z (z ranged %+.4f to %+.4f), "
+                "pitch peaked at %+.2f deg, the drive did %.5g J of work\n",
+                path, qh[4] - hull0[0], qh[6] - hull0[2], hullMin[2] - hull0[2], hullMax[2] - hull0[2],
+                maxPitch * 180.0 / 3.14159265358979323846, wIn );
+    }
     double eNet   = eLast - eFirst;
     double eBound = 1e-4 * fmax( keScale, 1.0 );
     printf( "sim: %s: energy over the post-ramp window: net %+.4g J, worst single-step rise "
@@ -1149,10 +1243,12 @@ static int runTrackSim( const Model *mdl, const char *path, const TrackRun *run 
 static int runTrackRuns( const Model *mdl, const char *path ) {
     const int FRIC_DEFAULT = 0;              // regularized until anchored is gated
     if ( gSingle ) {
-        TrackRun one = { gSlopeDeg, gFric < 0 ? FRIC_DEFAULT : gFric, gSlopeDeg != 0, 0 };
+        // A driven run cannot also be braked: the brake would hold the very
+        // joint the drive is turning.
+        TrackRun one = { gSlopeDeg, gFric < 0 ? FRIC_DEFAULT : gFric, gSlopeDeg != 0 && gDrive == 0, 0, gDrive };
         return runTrackSim( mdl, path, &one );
     }
-    TrackRun flat = { 0, FRIC_DEFAULT, 0, 0 };
+    TrackRun flat = { 0, FRIC_DEFAULT, 0, 0, 0 };
     if ( runTrackSim( mdl, path, &flat ) ) return 1;
     if ( !mdl->ground.has ) return 0;
 
@@ -1162,7 +1258,7 @@ static int runTrackRuns( const Model *mdl, const char *path ) {
     gTracePath = 0;
     char label[ 512 ];
     snprintf( label, sizeof label, "%s [15 deg, parked]", path );
-    TrackRun hold = { 15.0, 1, 1, 1 };
+    TrackRun hold = { 15.0, 1, 1, 1, 0 };
     return runTrackSim( mdl, label, &hold );
 }
 
@@ -1177,6 +1273,14 @@ int main( int argc, char **argv ) {
             gTraceStride = atoi( argv[ ++i ] );
         } else if ( !strcmp( argv[i], "--time" ) && i + 1 < argc ) {
             gTime = atof( argv[ ++i ] );
+        } else if ( !strcmp( argv[i], "--ground" ) && i + 1 < argc ) {
+            gGroundPath = argv[ ++i ];
+        } else if ( !strcmp( argv[i], "--drive" ) && i + 1 < argc ) {
+            gDrive = atof( argv[ ++i ] );
+            gSingle = 1;
+        } else if ( !strcmp( argv[i], "--pad" ) && i + 2 < argc ) {
+            gPadNx = atoi( argv[ ++i ] );
+            gPadNy = atoi( argv[ ++i ] );
         } else if ( !strcmp( argv[i], "--slope" ) && i + 1 < argc ) {
             gSlopeDeg = atof( argv[ ++i ] );
             gSingle = 1;
@@ -1190,15 +1294,57 @@ int main( int argc, char **argv ) {
             gDtOverride = atof( argv[i] );            // track models only
         } else {
             fprintf( stderr, "sim: usage: %s <model.mech> [dt] [--trace <file.csv>] "
-                             "[--stride <n>] [--slope <deg>] [--fric anchor|reg] [--time <s>]\n", argv[0] );
+                             "[--stride <n>] [--slope <deg>] [--fric anchor|reg] [--time <s>] "
+                             "[--ground <file>] [--drive <N.m>] [--pad <nx> <ny>]\n", argv[0] );
             return 1;
         }
     }
-    Model mdl;
+    static Model mdl;
     char err[ 256 ];
     if ( modelLoad( path, &mdl, err, sizeof err ) ) {
         fprintf( stderr, "sim: %s\n", err );
         return 1;
+    }
+    // A course replaces the terrain, and kn / mu where it gives them. The
+    // contact counts filled at expansion are the vehicle's and stay.
+    if ( gGroundPath ) {
+        static ModelGround g;
+        if ( modelLoadGround( gGroundPath, &g, err, sizeof err ) ) {
+            fprintf( stderr, "sim: %s\n", err );
+            return 1;
+        }
+        mdl.ground.has     = 1;
+        mdl.ground.terrain = g.terrain;
+        if ( g.kn > 0 ) mdl.ground.kn = g.kn;
+        if ( g.mu >= 0 ) mdl.ground.mu = g.mu;
+        else if ( mdl.ground.mu <= 0 ) mdl.ground.mu = 0.8;
+        if ( mdl.ground.kn <= 0 ) {
+            fprintf( stderr, "sim: %s gives no 'kn' and %s has no ground of its own to keep it from\n",
+                     gGroundPath, path );
+            return 1;
+        }
+        printf( "sim: %s: on %s (%s, %d primitives)\n", path, gGroundPath,
+                g.terrain.kind == TERRAIN_PROFILE ? "profile" : "plane", g.terrain.nprim );
+    }
+    // A pad grid is the vehicle's, but how fine it needs to be is the
+    // terrain's question -- a lip narrower than the pad wants more samples
+    // than flat ground does -- so a run may refine it without editing the
+    // vehicle. The weights keep the pad's total stiffness, so this changes
+    // resolution and pitch/roll stiffness only (see gndPadSample).
+    if ( gPadNx || gPadNy ) {
+        if ( gPadNx < 2 || gPadNy < 2 || gPadNx * gPadNy > MODEL_MAX_PAD_SAMPLES ) {
+            fprintf( stderr, "sim: --pad %d %d: each count at least 2, product at most %d\n",
+                     gPadNx, gPadNy, MODEL_MAX_PAD_SAMPLES );
+            return 1;
+        }
+        mdl.ground.nsample = 0;
+        for ( int t = 0 ; t < mdl.ntrack ; t++ ) {
+            if ( !mdl.track[t].hasPad ) continue;
+            mdl.track[t].padNx = gPadNx;
+            mdl.track[t].padNy = gPadNy;
+            mdl.ground.nsample += gPadNx * gPadNy * mdl.track[t].shoes;
+        }
+        printf( "sim: %s: pads sampled %d x %d (%d points)\n", path, gPadNx, gPadNy, mdl.ground.nsample );
     }
     const char *unsup = modelUnsupported( &mdl );
     if ( unsup ) {

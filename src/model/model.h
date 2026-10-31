@@ -185,12 +185,16 @@
 //                                 positive tooth engagement. Both ends must be
 //                                 rigidly located in the root frame at the
 //                                 design pose
-//     pad <z> <lx> <ly>           the shoe's ground-contact plate: shoe-local z
+//     pad <z> <lx> <ly> [nx ny]   the shoe's ground-contact plate: shoe-local z
 //                                 of the pad face, then its footprint along x
 //                                 (link direction) and y (pin axis). The ground
-//                                 engine takes its four corners as contact
-//                                 points, so a band without it has no path to
-//                                 the ground
+//                                 engine samples the face on an nx x ny grid,
+//                                 ends included (default 2 x 2: the four
+//                                 corners), and a band without it has no path
+//                                 to the ground. The pad's total stiffness is
+//                                 the same at any grid; a finer one only sees
+//                                 a narrower terrain feature, such as a step's
+//                                 lip under the middle of the pad
 //     thickness <t>               pad face to inner running face. The shoe is a
 //                                 plate: its outer surface is the pad and its
 //                                 inner surface, at padZ + t, is what the ROAD
@@ -221,13 +225,26 @@
 // modelLoad now rejects it rather than ignoring it.)
 //
 //   ground
-//     plane <nx> <ny> <nz> <d>    the terrain, as the plane n.x = d. The normal
-//                                 is normalized at load and must have nz > 0:
-//                                 terrain is a height field h(x,y), so it
-//                                 cannot be vertical or overhanging. Flat
-//                                 ground is 'plane 0 0 1 <z>'
-//     kn <v>                      normal stiffness PER CONTACT POINT
+//     plane <nx> <ny> <nz> <d>    the terrain, as the plane n.x = d with the
+//                                 solid on the -n side. The normal is
+//                                 normalized at load. Flat ground is
+//                                 'plane 0 0 1 <z>'
+//     profile                     OR a 2D section in world x-z, extruded along
+//       pt <x> <z>                y: vertices walked from x = -inf to +inf with
+//       arc <x> <z> <r>           the solid on the right (below), each reached
+//       fillet <r>                by a segment ('pt') or an arc of radius |r|
+//                                 ('arc'; r > 0 bulges up into the air, r < 0
+//                                 down into the solid). Level rays run out to
+//                                 infinity from both ends. Vertical faces and
+//                                 overhangs are allowed; 'fillet' rounds every
+//                                 line-line corner. A half-round of radius R
+//                                 is 'pt x0-R z' then 'arc x0+R z R'
+//     kn <v>                      normal stiffness PER CONTACT POINT, i.e. per
+//                                 pad corner-equivalent (see 'pad')
 //     mu <v>                      Coulomb friction, default 0.8
+//
+// A file holding only a ground block can replace a model's own: see
+// modelLoadGround, and --ground in src/sim/main.c.
 //
 // The damping fraction is deliberately absent: it is ramped while a model
 // settles, so it belongs to the run and lives in the force engine's runtime
@@ -277,6 +294,7 @@
 
 #define MODEL_MAX_TRACKS  4    // track bands (typically 2: left + right)
 #define MODEL_MAX_ROLLERS 24   // rollers/wheels a single band may ride on
+#define MODEL_MAX_PAD_SAMPLES 32   // padNx * padNy; sizes the anchor state per shoe
 
 typedef enum {
     JOINT_REVOLUTE,
@@ -374,6 +392,9 @@ typedef struct {
     int hasPad;
     double padZ;             // shoe-local z of the pad face (outward is -z)
     double padLen, padWid;   // footprint along x (link direction) and y (pin axis)
+    int padNx, padNy;        // sample grid over the pad face, ends included;
+                             // 2 x 2 is the four corners
+
     // Shoe thickness, pad face to inner running face. The road wheels roll on
     // that inner face -- NOT on the pins, which only engage the sprocket and
     // idler -- so the shoe is modelled as a plate and its two surfaces are
@@ -384,20 +405,66 @@ typedef struct {
     double linkLen;          // actual shoe length used = perimeter / N
 } ModelTrack;
 
-// Terrain: a HEIGHT FIELD h(x,y), never a general surface. Flat ground, a
-// slope, a sinusoid and (later) a sampled grid are all the same object and all
-// run through one evaluator, src/contact/terrain.h. That is what makes uneven
-// ground a new evaluator rather than a new force law -- see the note there on
-// why the vertical gap h(x,y) - z is the strain measure.
+// Terrain: a solid whose surface the contact law sees only through its SIGNED
+// DISTANCE d(p) (> 0 in the air) and the gradient of that, the unit outward
+// normal. Every kind runs through one evaluator, src/contact/terrain.h, which
+// is what makes new terrain a new evaluator rather than a new force law -- see
+// the note there on why an exact distance is conservative where an
+// approximate one is not.
 typedef enum {
     TERRAIN_NONE = 0,
-    TERRAIN_PLANE,           // h = ( d - nx*x - ny*y ) / nz
+    TERRAIN_PLANE,           // d = n.p - d
+    TERRAIN_PROFILE,         // a 2D section in world x-z, extruded along world y
 } ModelTerrainKind;
+
+// A PROFILE is authored as a vertex list in world (x, z), walked from x = -inf
+// to x = +inf with the solid on the RIGHT (below, on a level stretch). Each
+// vertex after the first is reached by a straight segment or a circular arc,
+// and both ends continue as semi-infinite rays. It is extruded along world y
+// without limit, which is what a test course of half-rounds, steps and ditches
+// is: obstacles that span the vehicle's width.
+//
+// What the evaluator walks is not that list but the PRIMITIVES built from it
+// by modelTerrainBuild: rays, segments and arcs, with every line-line corner
+// rounded by the block's 'fillet' radius. The authored list is kept as well so
+// a rotated copy (src/sim/main.c tilts the terrain for its slope run) can be
+// rebuilt rather than having its derived data rotated piece by piece.
+#define MODEL_MAX_PROFILE 24     // authored vertices
+#define MODEL_MAX_PRIM    64     // 2 rays + segments/arcs + one fillet per corner
+
+typedef enum { PRIM_RAY = 0, PRIM_LINE, PRIM_ARC } ModelPrimKind;
+
+typedef struct {
+    ModelPrimKind kind;
+    int    rayEnd;           // ray: 0 = the start ray (it ENDS at a), 1 = the end ray (it starts at a)
+    double a[2], b[2];       // start and end, (x, z); a ray's b is unused
+    double t[2];             // line/ray: unit tangent in the walking direction
+    double nrm[2];           // line/ray: unit outward normal, (-t.z, t.x)
+    double len;              // line: length; ray: unused (unbounded)
+    double c[2], r;          // arc: centre and radius > 0
+    int    convex;           // arc: 1 = solid inside the circle (a bump, a lip)
+    double dth;              // arc: signed sweep from a to b, |dth| <= pi
+    // Outward normals at the two ends. At a junction the vertex pseudo-normal
+    // is nEnd of one primitive plus nStart of the next, which is what signs a
+    // point whose closest boundary point is that vertex.
+    double nStart[2], nEnd[2];
+} ModelTerrainPrim;
 
 typedef struct {
     ModelTerrainKind kind;
-    double n[3];             // unit normal, normalized at load; n[2] > 0
+    // plane
+    double n[3];             // unit normal, normalized at load
     double d;                // plane offset: n . x = d
+    // profile, as authored
+    int    nsrc;
+    double sx[ MODEL_MAX_PROFILE ], sz[ MODEL_MAX_PROFILE ];
+    double sr[ MODEL_MAX_PROFILE ];   // reaching vertex i: 0 = segment, else arc radius
+                                      // (> 0 bulges into the air, < 0 into the solid)
+    double e0[2], e1[2];     // directions of the two end rays, away from the profile
+    double fillet;           // radius rounding every line-line corner; 0 = sharp
+    // profile, as built
+    int    nprim;
+    ModelTerrainPrim prim[ MODEL_MAX_PRIM ];
 } ModelTerrain;
 
 // The 'ground' block: at most one per model, and top-level rather than inside a
@@ -413,11 +480,14 @@ typedef struct {
     ModelTerrain terrain;
     double kn;               // per contact point
     double mu;
-    // filled during expansion: total ground contact points in the model. The
-    // ground engine derives its damping against M_total/npoint -- the mean
-    // static load share -- and NOT against a single shoe's mass; see the sizing
-    // note in groundContactDefaults.
+    // filled during expansion: total ground contact WEIGHT in the model, in
+    // corner-equivalents -- four per pad however finely it is sampled (see
+    // gndPadSample). The ground engine derives its damping against
+    // M_total/npoint -- the mean static load share -- and NOT against a single
+    // shoe's mass; see the sizing note in groundContactDefaults.
     int npoint;
+    // filled during expansion: actual sample points, for cost reporting.
+    int nsample;
 } ModelGround;
 
 typedef struct {
@@ -658,6 +728,303 @@ static int trkBodyPosInRoot( const Model *m, int b, int root, double out[3] ) {
     return 0;
 }
 
+// ---------------------------------------------------------------------------
+// Profile terrain: authored vertex list -> primitives.
+// ---------------------------------------------------------------------------
+static void tprimLineEnds( ModelTerrainPrim *p ) {
+    for ( int k = 0 ; k < 2 ; k++ ) { p->nStart[k] = p->nrm[k]; p->nEnd[k] = p->nrm[k]; }
+}
+
+static void tprimSetLine( ModelTerrainPrim *p, const double a[2], const double b[2] ) {
+    memset( p, 0, sizeof *p );
+    p->kind = PRIM_LINE;
+    double dx = b[0] - a[0], dz = b[1] - a[1], L = sqrt( dx*dx + dz*dz );
+    p->a[0] = a[0]; p->a[1] = a[1]; p->b[0] = b[0]; p->b[1] = b[1];
+    p->len  = L;
+    p->t[0] = dx / L; p->t[1] = dz / L;
+    p->nrm[0] = -p->t[1]; p->nrm[1] = p->t[0];
+    tprimLineEnds( p );
+}
+
+// A ray through o. 'away' points from o out to infinity; the walking tangent
+// is -away for the start ray and +away for the end ray.
+static void tprimSetRay( ModelTerrainPrim *p, const double o[2], const double away[2], int rayEnd ) {
+    memset( p, 0, sizeof *p );
+    p->kind = PRIM_RAY;
+    p->rayEnd = rayEnd;
+    double L = sqrt( away[0]*away[0] + away[1]*away[1] );
+    double s = rayEnd ? 1.0 : -1.0;
+    p->a[0] = o[0]; p->a[1] = o[1];
+    p->t[0] = s * away[0] / L; p->t[1] = s * away[1] / L;
+    p->nrm[0] = -p->t[1]; p->nrm[1] = p->t[0];
+    tprimLineEnds( p );
+}
+
+static void tprimArcEnds( ModelTerrainPrim *p ) {
+    double sg = p->convex ? 1.0 : -1.0;
+    for ( int k = 0 ; k < 2 ; k++ ) {
+        p->nStart[k] = sg * ( p->a[k] - p->c[k] ) / p->r;
+        p->nEnd[k]   = sg * ( p->b[k] - p->c[k] ) / p->r;
+    }
+}
+
+// The walking tangent at a primitive's start or end. Lines and rays have one;
+// an arc's is its outward normal turned back a quarter (n = rot90(t), so
+// t = -rot90(n)).
+static void tprimTangent( const ModelTerrainPrim *p, int atEnd, double t[2] ) {
+    if ( p->kind != PRIM_ARC ) { t[0] = p->t[0]; t[1] = p->t[1]; return; }
+    const double *n = atEnd ? p->nEnd : p->nStart;
+    t[0] = n[1]; t[1] = -n[0];
+}
+
+// Builds tn->prim from the authored list. Returns 0 on success.
+//
+// THE FILLET. A sharp CONVEX corner -- a step's lip, where the solid's interior
+// angle is under 180 degrees -- puts the medial axis of the solid right at the
+// surface: a point pushed into it is equidistant from the two faces along the
+// bisector, and the contact normal swings through the corner angle as it
+// crosses. The law stays conservative (the distance is still a potential; it
+// only loses its derivative there), but the force direction jumps. Rounding
+// the corner with radius r moves that ridge to depth r, so any penetration
+// shallower than r sees a smooth normal. Real step edges are never sharp
+// either. A concave corner (a step's base) has no such ridge on the solid
+// side, but it is rounded too, so one radius describes the course.
+//
+// Only line-line corners are rounded: an arc already says what its ends do.
+static int modelTerrainBuild( ModelTerrain *tn, char *err, size_t errSize ) {
+    tn->nprim = 0;
+    if ( tn->kind != TERRAIN_PROFILE ) return 0;
+    if ( tn->nsrc < 1 ) {
+        snprintf( err, errSize, "ground profile: needs at least one 'pt'" );
+        return 1;
+    }
+    if ( tn->sr[0] != 0 ) {
+        snprintf( err, errSize, "ground profile: the first vertex must be a 'pt' (an 'arc' needs a vertex to start from)" );
+        return 1;
+    }
+
+    // Raw list: start ray, one segment or arc per later vertex, end ray.
+    static ModelTerrainPrim raw[ MODEL_MAX_PROFILE + 2 ];
+    int nraw = 0;
+    double v0[2] = { tn->sx[0], tn->sz[0] };
+    tprimSetRay( &raw[ nraw++ ], v0, tn->e0, 0 );
+    for ( int i = 1 ; i < tn->nsrc ; i++ ) {
+        double a[2] = { tn->sx[i-1], tn->sz[i-1] }, b[2] = { tn->sx[i], tn->sz[i] };
+        double dx = b[0] - a[0], dz = b[1] - a[1], L = sqrt( dx*dx + dz*dz );
+        if ( L < 1e-9 ) {
+            snprintf( err, errSize, "ground profile: vertices %d and %d coincide", i - 1, i );
+            return 1;
+        }
+        if ( tn->sr[i] == 0 ) { tprimSetLine( &raw[ nraw++ ], a, b ); continue; }
+
+        // Arc of radius |r| from a to b. r > 0 bulges into the AIR, so the
+        // centre is on the solid side of the chord and the walk is clockwise.
+        double R = fabs( tn->sr[i] ), half = 0.5 * L;
+        if ( R < half * ( 1.0 - 1e-12 ) ) {
+            snprintf( err, errSize, "ground profile: arc to vertex %d has radius %g, under half its "
+                                    "%g chord", i, R, L );
+            return 1;
+        }
+        double h  = R > half ? sqrt( R*R - half*half ) : 0.0;
+        double tc[2] = { dx / L, dz / L }, nc[2] = { -tc[1], tc[0] };
+        ModelTerrainPrim *p = &raw[ nraw++ ];
+        memset( p, 0, sizeof *p );
+        p->kind = PRIM_ARC;
+        p->a[0] = a[0]; p->a[1] = a[1]; p->b[0] = b[0]; p->b[1] = b[1];
+        p->r = R;
+        p->convex = tn->sr[i] > 0;
+        double sg = p->convex ? -1.0 : 1.0;
+        for ( int k = 0 ; k < 2 ; k++ ) p->c[k] = 0.5 * ( a[k] + b[k] ) + sg * h * nc[k];
+        double hs = half / R > 1.0 ? 1.0 : half / R;
+        p->dth = sg * 2.0 * asin( hs );
+        tprimArcEnds( p );
+    }
+    double vl[2] = { tn->sx[ tn->nsrc - 1 ], tn->sz[ tn->nsrc - 1 ] };
+    tprimSetRay( &raw[ nraw++ ], vl, tn->e1, 1 );
+    // Lengths as authored: the half-length rule below is about the segment the
+    // author wrote, not what an earlier fillet has already left of it.
+    static double rawLen[ MODEL_MAX_PROFILE + 2 ];
+    for ( int i = 0 ; i < nraw ; i++ ) rawLen[i] = raw[i].len;
+
+    // Fillet pass. Each line can give up at most half its length to the
+    // corner at either end, so two fillets can never overlap on it; rays give
+    // up as much as they are asked.
+    int n = 0;
+    for ( int i = 0 ; i < nraw ; i++ ) {
+        if ( n >= MODEL_MAX_PRIM ) goto tooMany;
+        tn->prim[ n++ ] = raw[ i ];
+        if ( i + 1 >= nraw ) break;
+        ModelTerrainPrim *A = &tn->prim[ n - 1 ];
+        const ModelTerrainPrim *B = &raw[ i + 1 ];
+        double t1[2], t2[2];
+        tprimTangent( A, 1, t1 );
+        tprimTangent( B, 0, t2 );
+        double cr = t1[0]*t2[1] - t1[1]*t2[0], dt = t1[0]*t2[0] + t1[1]*t2[1];
+        double phi = atan2( cr, dt );
+        if ( fabs( phi ) > 3.14159265358979323846 - 1e-6 ) {
+            snprintf( err, errSize, "ground profile: the walk doubles back on itself at vertex %d", i );
+            return 1;
+        }
+        if ( tn->fillet <= 0 || A->kind == PRIM_ARC || B->kind == PRIM_ARC || fabs( phi ) < 1e-9 )
+            continue;
+
+        double T = tn->fillet * tan( 0.5 * fabs( phi ) );
+        if ( ( A->kind == PRIM_LINE && T > 0.5 * rawLen[ i ]     * ( 1.0 + 1e-12 ) )
+          || ( B->kind == PRIM_LINE && T > 0.5 * rawLen[ i + 1 ] * ( 1.0 + 1e-12 ) ) ) {
+            snprintf( err, errSize, "ground profile: fillet %g needs %g m either side of the corner "
+                                    "at vertex %d, more than half an adjacent segment", tn->fillet, T, i );
+            return 1;
+        }
+        double V[2]  = { A->kind == PRIM_RAY ? A->a[0] : A->b[0], A->kind == PRIM_RAY ? A->a[1] : A->b[1] };
+        double P1[2] = { V[0] - T * t1[0], V[1] - T * t1[1] };
+        double P2[2] = { V[0] + T * t2[0], V[1] + T * t2[1] };
+
+        // Shorten A to end at P1 and B to start at P2.
+        double back[2] = { -t1[0], -t1[1] };
+        if ( A->kind == PRIM_LINE ) { double a0[2] = { A->a[0], A->a[1] }; tprimSetLine( A, a0, P1 ); }
+        else                        tprimSetRay( A, P1, back, 0 );
+        // Copies first: tprimSetLine clears its target before reading the ends.
+        if ( B->kind == PRIM_LINE ) { double b0[2] = { B->b[0], B->b[1] }; tprimSetLine( &raw[ i + 1 ], P2, b0 ); }
+        else                        tprimSetRay( &raw[ i + 1 ], P2, t2, 1 );
+
+        // A left turn (phi > 0) is a CONCAVE corner of the solid -- the base
+        // of a step -- with the fillet's centre in the air; a right turn is a
+        // lip, centred in the solid. The sweep is the turn itself.
+        if ( n >= MODEL_MAX_PRIM ) goto tooMany;
+        ModelTerrainPrim *f = &tn->prim[ n++ ];
+        memset( f, 0, sizeof *f );
+        f->kind = PRIM_ARC;
+        f->r = tn->fillet;
+        f->convex = phi < 0;
+        f->dth = phi;
+        double sg = f->convex ? -1.0 : 1.0;
+        f->a[0] = P1[0]; f->a[1] = P1[1]; f->b[0] = P2[0]; f->b[1] = P2[1];
+        f->c[0] = P1[0] + sg * f->r * ( -t1[1] );
+        f->c[1] = P1[1] + sg * f->r * (  t1[0] );
+        tprimArcEnds( f );
+    }
+    tn->nprim = n;
+    return 0;
+
+tooMany:
+    snprintf( err, errSize, "ground profile: more than %d primitives after filleting", MODEL_MAX_PRIM );
+    return 1;
+}
+
+// One key of a 'ground' block. Shared between modelLoad and modelLoadGround
+// so the two spellings of a ground cannot drift apart. Returns 0 if handled,
+// 1 on an error (err written), -1 if the key is not a ground key.
+static int modelGroundKey( ModelGround *g, const char *key, const char *rest,
+                           const char *path, int lineNo, char *err, size_t errSize ) {
+    ModelTerrain *tn = &g->terrain;
+    if ( !strcmp( key, "plane" ) ) {
+        double n[3], d;
+        if ( sscanf( rest, "%lf %lf %lf %lf", &n[0], &n[1], &n[2], &d ) != 4 ) goto badArgs;
+        double len = sqrt( n[0]*n[0] + n[1]*n[1] + n[2]*n[2] );
+        if ( len < 1e-12 ) {
+            snprintf( err, errSize, "%s:%d: ground plane normal is zero", path, lineNo );
+            return 1;
+        }
+        if ( tn->kind != TERRAIN_NONE ) goto twoTerrains;
+        for ( int k = 0 ; k < 3 ; k++ ) tn->n[k] = n[k] / len;
+        tn->d = d / len;
+        tn->kind = TERRAIN_PLANE;
+        return 0;
+    }
+    if ( !strcmp( key, "profile" ) ) {
+        if ( tn->kind != TERRAIN_NONE ) goto twoTerrains;
+        tn->kind = TERRAIN_PROFILE;
+        tn->nsrc = 0;
+        tn->e0[0] = -1; tn->e0[1] = 0;            // level run-in and run-out
+        tn->e1[0] =  1; tn->e1[1] = 0;
+        return 0;
+    }
+    if ( !strcmp( key, "pt" ) || !strcmp( key, "arc" ) ) {
+        if ( tn->kind != TERRAIN_PROFILE ) {
+            snprintf( err, errSize, "%s:%d: '%s' belongs to a 'profile'", path, lineNo, key );
+            return 1;
+        }
+        if ( tn->nsrc >= MODEL_MAX_PROFILE ) {
+            snprintf( err, errSize, "%s:%d: too many profile vertices (max %d)", path, lineNo, MODEL_MAX_PROFILE );
+            return 1;
+        }
+        double x, z, r = 0;
+        if ( key[0] == 'p' ) { if ( sscanf( rest, "%lf %lf", &x, &z ) != 2 ) goto badArgs; }
+        else {
+            if ( sscanf( rest, "%lf %lf %lf", &x, &z, &r ) != 3 || r == 0 ) goto badArgs;
+            if ( tn->nsrc == 0 ) {
+                snprintf( err, errSize, "%s:%d: an 'arc' needs a 'pt' before it to start from", path, lineNo );
+                return 1;
+            }
+        }
+        tn->sx[ tn->nsrc ] = x; tn->sz[ tn->nsrc ] = z; tn->sr[ tn->nsrc ] = r;
+        tn->nsrc++;
+        return 0;
+    }
+    if ( !strcmp( key, "fillet" ) ) {
+        if ( sscanf( rest, "%lf", &tn->fillet ) != 1 || tn->fillet < 0 ) goto badArgs;
+        return 0;
+    }
+    if ( !strcmp( key, "kn" ) ) { if ( sscanf( rest, "%lf", &g->kn ) != 1 ) goto badArgs; return 0; }
+    if ( !strcmp( key, "mu" ) ) { if ( sscanf( rest, "%lf", &g->mu ) != 1 ) goto badArgs; return 0; }
+    return -1;
+
+badArgs:
+    snprintf( err, errSize, "%s:%d: bad arguments for '%s'", path, lineNo, key );
+    return 1;
+twoTerrains:
+    snprintf( err, errSize, "%s:%d: the ground block already has a terrain; give 'plane' or "
+                            "'profile', not both", path, lineNo );
+    return 1;
+}
+
+// Loads a file holding nothing but a 'ground' block, in the same grammar as
+// the block inside a .mech. This is how a vehicle is put on a test course
+// without copying the vehicle: src/sim/main.c's --ground replaces the model's
+// own ground with one of these. kn and mu are left at 0 and -1 when the file
+// does not give them, so the caller can keep the vehicle's own: a course is
+// geometry, and the pad stiffness is usually a property of the vehicle.
+// Returns 0 on success.
+static int modelLoadGround( const char *path, ModelGround *g, char *err, size_t errSize ) {
+    FILE *f = fopen( path, "r" );
+    if ( !f ) {
+        snprintf( err, errSize, "%s: cannot open file", path );
+        return 1;
+    }
+    memset( g, 0, sizeof *g );
+    char line[ 512 ];
+    int lineNo = 0, opened = 0;
+    while ( fgets( line, sizeof line, f ) ) {
+        lineNo++;
+        char *hash = strchr( line, '#' );
+        if ( hash ) *hash = 0;
+        char key[ 64 ];
+        int pos = 0;
+        if ( sscanf( line, " %63s%n", key, &pos ) != 1 ) continue;
+        if ( !opened ) {
+            if ( strcmp( key, "ground" ) ) {
+                snprintf( err, errSize, "%s:%d: a ground file starts with 'ground', not '%s'", path, lineNo, key );
+                fclose( f );
+                return 1;
+            }
+            opened = 1;
+            g->has = 1;
+            g->mu  = -1;
+            continue;
+        }
+        int r = modelGroundKey( g, key, line + pos, path, lineNo, err, errSize );
+        if ( r < 0 ) snprintf( err, errSize, "%s:%d: unknown keyword '%s' in ground block", path, lineNo, key );
+        if ( r ) { fclose( f ); return 1; }
+    }
+    fclose( f );
+    if ( !opened ) {
+        snprintf( err, errSize, "%s: no 'ground' block", path );
+        return 1;
+    }
+    if ( modelTerrainBuild( &g->terrain, err, errSize ) ) return 1;
+    return 0;
+}
+
 // Loads a mechanism file. Returns 0 on success; on failure returns nonzero
 // and writes a message (with file/line context) into err.
 static int modelLoad( const char *path, Model *m, char *err, size_t errSize ) {
@@ -837,32 +1204,12 @@ static int modelLoad( const char *path, Model *m, char *err, size_t errSize ) {
         // one of curGround/curTrack is live and 'plane' is unambiguous even
         // though the track block has a 'plane' of its own.
         if ( curGround ) {
-            if ( !strcmp( key, "plane" ) ) {
-                double n[3], d;
-                if ( sscanf( rest, "%lf %lf %lf %lf", &n[0], &n[1], &n[2], &d ) != 4 ) goto badArgs;
-                double len = sqrt( n[0]*n[0] + n[1]*n[1] + n[2]*n[2] );
-                if ( len < 1e-12 ) {
-                    snprintf( err, errSize, "%s:%d: ground plane normal is zero", path, lineNo );
-                    goto fail;
-                }
-                // A height field cannot represent a vertical or overhanging
-                // surface, and n[2] <= 0 would put the solid side on top.
-                if ( n[2] / len < 1e-6 ) {
-                    snprintf( err, errSize, "%s:%d: ground plane normal must point up (nz > 0); "
-                                            "terrain is a height field h(x,y) and cannot be vertical", path, lineNo );
-                    goto fail;
-                }
-                for ( int k = 0 ; k < 3 ; k++ ) curGround->terrain.n[k] = n[k] / len;
-                curGround->terrain.d = d / len;
-                curGround->terrain.kind = TERRAIN_PLANE;
-            } else if ( !strcmp( key, "kn" ) ) {
-                if ( sscanf( rest, "%lf", &curGround->kn ) != 1 ) goto badArgs;
-            } else if ( !strcmp( key, "mu" ) ) {
-                if ( sscanf( rest, "%lf", &curGround->mu ) != 1 ) goto badArgs;
-            } else {
+            int r = modelGroundKey( curGround, key, rest, path, lineNo, err, errSize );
+            if ( r < 0 ) {
                 snprintf( err, errSize, "%s:%d: unknown keyword '%s' in ground block", path, lineNo, key );
                 goto fail;
             }
+            if ( r ) goto fail;
             continue;
         }
 
@@ -916,7 +1263,17 @@ static int modelLoad( const char *path, Model *m, char *err, size_t errSize ) {
                 const char *tp = strstr( rest, "teeth" );
                 if ( tp ) sscanf( tp, "teeth %d", &rr->teeth );
             } else if ( !strcmp( key, "pad" ) ) {
-                if ( sscanf( rest, "%lf %lf %lf", &curTrack->padZ, &curTrack->padLen, &curTrack->padWid ) != 3 ) goto badArgs;
+                curTrack->padNx = curTrack->padNy = 2;
+                int np = sscanf( rest, "%lf %lf %lf %d %d", &curTrack->padZ, &curTrack->padLen,
+                                 &curTrack->padWid, &curTrack->padNx, &curTrack->padNy );
+                if ( np != 3 && np != 5 ) goto badArgs;
+                if ( curTrack->padNx < 2 || curTrack->padNy < 2
+                  || curTrack->padNx * curTrack->padNy > MODEL_MAX_PAD_SAMPLES ) {
+                    snprintf( err, errSize, "%s:%d: pad samples %d x %d: each count must be at least 2 "
+                                            "(the ends are always sampled) and the product at most %d",
+                              path, lineNo, curTrack->padNx, curTrack->padNy, MODEL_MAX_PAD_SAMPLES );
+                    goto fail;
+                }
                 curTrack->hasPad = 1;
             } else if ( !strcmp( key, "thickness" ) ) {
                 if ( sscanf( rest, "%lf", &curTrack->thickness ) != 1 ) goto badArgs;
@@ -1070,6 +1427,12 @@ static int modelLoad( const char *path, Model *m, char *err, size_t errSize ) {
     }
     fclose( f );
 
+    if ( m->ground.has && modelTerrainBuild( &m->ground.terrain, err, errSize ) ) {
+        char inner[ 200 ];
+        snprintf( inner, sizeof inner, "%s", err );
+        snprintf( err, errSize, "%s: %s", path, inner );
+        return 1;
+    }
     if ( m->nbod == 0 ) {
         snprintf( err, errSize, "%s: no bodies defined", path );
         return 1;
@@ -1221,7 +1584,10 @@ static int modelLoad( const char *path, Model *m, char *err, size_t errSize ) {
             fprintf( stderr, "%s: warning: track '%s' declares a ground pad but the model has no "
                              "'ground' block -- the pad will never touch anything\n", path, tr->name );
         }
-        if ( tr->hasPad ) m->ground.npoint += 4 * tr->shoes;
+        if ( tr->hasPad ) {
+            m->ground.npoint  += 4 * tr->shoes;
+            m->ground.nsample += tr->padNx * tr->padNy * tr->shoes;
+        }
         int endIdx[ 2 ], nend = 0;
         for ( int r = 0 ; r < tr->nroller ; r++ ) {
             ModelTrackRoller *rr = &tr->roller[ r ];

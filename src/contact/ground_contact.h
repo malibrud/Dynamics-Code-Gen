@@ -33,20 +33,21 @@
 // and both harnesses had to change shape to match. See the notes in
 // src/contact/main.c and src/sim/main.c.
 //
-// THE LAW. For a contact point at world p with world material velocity u, over
-// terrain h(x,y) (see terrain.h for why the vertical gap is the strain
-// measure and why grad g is left unnormalized):
+// THE LAW. For a contact point at world p with world material velocity u,
+// against a terrain of signed distance d(p) and unit outward normal n = grad d
+// (see terrain.h for why an exact distance is what makes this conservative):
 //
-//     g  = h(p.x,p.y) - p.z                    > 0 = penetrating
-//     gd = h_x*u.x + h_y*u.y - u.z             = d(g)/dt, exactly
+//     g  = -d(p)                               > 0 = penetrating
+//     gd = -n.u                                = d(g)/dt, exactly
 //     s  = kn*g + c*ramp(g)*gd,  clamped >= 0
-//     F  = s * ( -h_x, -h_y, 1 )               elastic part is exactly -grad U
+//     F  = s * n                               elastic part is exactly -grad U
 //     U  = 1/2 * kn * g^2
 //
 // Three properties fall out rather than having to be arranged:
 //
-//   - EXACTLY CONSERVATIVE on arbitrary terrain, by the gradient identity in
-//     terrain.h. No planarity assumption anywhere.
+//   - EXACTLY CONSERVATIVE on arbitrary terrain, vertical faces and overhangs
+//     included, by the gradient identity in terrain.h. No planarity
+//     assumption anywhere.
 //   - EXACTLY PASSIVE. power = F.u = -s*gd = -kn*g*gd - c*ramp*gd^2. The first
 //     term is -dU/dt; the second is <= 0 unconditionally, whatever the terrain
 //     does. The clamp can only zero the whole thing.
@@ -57,6 +58,23 @@
 //
 // Unlike the sprocket there is no tooth term to double-count, so friction runs
 // on every ground point -- it IS the tractive force, which is the point.
+//
+// WHERE THE POINTS ARE: A GRID OVER THE PAD, WEIGHTED. A pad used to be its
+// four corners. That is exact for a flat pad on a plane, where the pressure
+// under it is linear and the corners integrate it, and blind to anything
+// narrower than the pad: a step's lip under the MIDDLE of a pad touches no
+// corner, so it produced no force at all and the pad sank onto it unopposed.
+// The pad is now sampled on an nx x ny grid, ends included, and each sample
+// carries a trapezoid-rule weight w (gndPadSample). Weights sum to 4 per pad,
+// so 'kn' keeps its meaning -- stiffness per corner-equivalent -- and a pad's
+// total stiffness, damping and friction impulse mass are the same at ANY grid.
+// The default 2 x 2 is the corners with w = 1, bitwise the old law.
+//
+// That makes the pad a quadrature of an elastic foundation, p = k_area*g over
+// its face, rather than four springs. A finer grid does not stiffen anything;
+// it resolves a feature down to about its own spacing. Below that a feature
+// is still felt, but lumpily, as it passes between samples -- which the
+// sampling check in src/contact/main.c measures rather than hides.
 
 #pragma once
 #include <math.h>
@@ -64,19 +82,19 @@
 #include "../model/kinematics.h"
 #include "terrain.h"
 
-// ANCHORED FRICTION STATE, one slot per (shoe body, pad corner). Caller-owned
+// ANCHORED FRICTION STATE, one slot per (shoe body, pad sample). Caller-owned
 // and caller-zeroed; see the note above gndAnchorFriction for the law. Keyed by
 // BODY index rather than (track, shoe) because the body index is already unique
-// and already in hand everywhere a pad corner is. ~57 KB, so callers keep it
+// and already in hand everywhere a pad sample is. ~460 KB, so callers keep it
 // static (the stack note on groundContactFromState applies).
 typedef struct {
-    double a[3];      // anchor, world: where the corner stuck
+    double a[3];      // anchor, world: where the sample stuck
     double n[3];      // terrain unit normal AT the anchor; the spring's plane
-    int    on;        // 0 = no anchor (corner clear of the ground)
+    int    on;        // 0 = no anchor (sample clear of the ground)
 } GndAnchor;
 
 typedef struct {
-    GndAnchor pt[ MODEL_MAX_BODIES ][4];
+    GndAnchor pt[ MODEL_MAX_BODIES ][ MODEL_MAX_PAD_SAMPLES ];
 } GroundAnchors;
 
 typedef struct {
@@ -114,9 +132,14 @@ typedef struct {
     // SUPPORTED mass, M_total/n_loaded, which sizes the normal damper so the
     // vehicle heave mode gets the declared zeta -- it is deliberately much
     // larger than any one body. What the friction impulse accelerates is the
-    // local body's share: a shoe over its four pad corners. Using the
-    // supported mass here would under-limit the impulse and forfeit exactly
+    // local body's share: a shoe over its four pad corner-equivalents. Using
+    // the supported mass here would under-limit the impulse and forfeit exactly
     // the stability guarantee the implicit form exists to provide.
+    //
+    // mEff, mImpulse and kn are all PER CORNER-EQUIVALENT. A pad sample of
+    // weight w gets w times each, which scales every damper and friction
+    // impulse by exactly w as well (c = 2*zeta*sqrt(k*m) is linear when k and
+    // m scale together), so the weighting changes nothing but resolution.
     double mImpulse;
 
     // FRICTION LAW. NULL selects regularized Coulomb, which is stateless and
@@ -212,15 +235,16 @@ static void groundContactDefaults( const Model *mdl, GroundContactParams *p ) {
 //
 //   p  contact point, world
 //   u  material velocity of that point, world
+//   w  the point's weight in corner-equivalents (1 for a corner of a 2 x 2 pad)
 //
 // Returns 0 and leaves the output zeroed when the point is clear of the ground.
 // ---------------------------------------------------------------------------
 typedef struct {
     double f[3];       // total force on the body, world
     double fElast[3];  // elastic part alone; this is exactly -grad U
-    double g;          // vertical gap, > 0 = penetrating
-    double s;          // scalar magnitude along ( -h_x, -h_y, 1 )
-    double fN;         // true normal load magnitude, = s*|grad g|
+    double g;          // penetration depth, -d(p), > 0 = penetrating
+    double s;          // normal force magnitude along n
+    double fN;         // normal load magnitude, = s (n is a unit vector)
     double n[3];       // unit surface normal
 } GndPointForce;
 
@@ -294,23 +318,19 @@ static double gndFricScale( double mufN, double sp, double vEps, double dt, doub
 // The damper is solved implicitly against mImpulse exactly as in gndFricScale,
 // for the same reason. ct is sized like the normal damper, against mEff, so
 // the vehicle's surge on its anchors gets the declared zeta the way its heave
-// does.
+// does. The caller hands in kt and ct already weighted and already implicit.
 //
 // Contact lost (g <= 0) drops the anchor; the next touch re-seats it at the
-// corner, unloaded. fN -> 0 needs no special case: the cone collapses to a
+// sample, unloaded. fN -> 0 needs no special case: the cone collapses to a
 // point, every step is a slide whose return is all the way to f = 0, and the
-// anchor follows the corner -- an unloaded pad is free to move, as it must be.
-static void gndAnchorFriction( const GroundContactParams *prm, double kn, double mufN,
+// anchor follows the sample -- an unloaded pad is free to move, as it must be.
+static void gndAnchorFriction( const GroundContactParams *prm, double kt, double ct, double mufN,
                                const double nrm[3], const double p[3], const double u[3],
                                GndAnchor *an, double f[3] ) {
     if ( !an->on ) {
         for ( int k = 0 ; k < 3 ; k++ ) { an->a[k] = p[k]; an->n[k] = nrm[k]; }
         an->on = 1;
     }
-
-    double kt = prm->ktFrac * kn;                // kn already carries gain
-    double ct = 2.0 * prm->zeta * sqrt( kt * prm->mEff );
-    if ( prm->dt > 0 && prm->mImpulse > 0 ) ct /= 1.0 + ct * prm->dt / prm->mImpulse;
 
     double r[3], z[3], ut[3];
     for ( int k = 0 ; k < 3 ; k++ ) r[k] = p[k] - an->a[k];
@@ -354,46 +374,44 @@ static void gndAnchorFriction( const GroundContactParams *prm, double kn, double
 }
 
 static int gndPointForceA( const GroundContactParams *prm, const ModelGround *gnd,
-                           const double p[3], const double u[3], GndAnchor *an,
+                           const double p[3], const double u[3], double w, GndAnchor *an,
                            GndPointForce *out ) {
     memset( out, 0, sizeof *out );
 
-    double h, hx, hy;
-    if ( !terrainAt( &gnd->terrain, p[0], p[1], &h, &hx, &hy ) ) {
+    double d, n[3];
+    if ( !terrainSdf( &gnd->terrain, p, &d, n ) ) {
         if ( an ) an->on = 0;
         return 0;
     }
 
-    double g = h - p[2];
+    double g = -d;
     out->g = g;
     if ( g <= 0 ) {                              // one-sided; no gate needed
         if ( an ) an->on = 0;
         return 0;
     }
+    for ( int k = 0 ; k < 3 ; k++ ) out->n[k] = n[k];
 
-    // grad(-g), UNNORMALIZED. Normalizing here is what would break the
-    // conservativeness identity (terrain.h), and skipping it removes a sqrt.
-    double G[3] = { -hx, -hy, 1.0 };
-    double Gn   = sqrt( 1.0 + hx*hx + hy*hy );   // |grad g|
-    for ( int k = 0 ; k < 3 ; k++ ) out->n[k] = G[k] / Gn;
+    // Weighted per corner-equivalent: kn, mEff and mImpulse all scale by w, so
+    // every damping coefficient below scales by w too.
+    double kn   = w * prm->gain * gnd->kn;
+    double mEff = w * prm->mEff, mImp = w * prm->mImpulse;
+    double cn   = 2.0 * prm->zeta * sqrt( kn * mEff );
 
-    double kn = prm->gain * gnd->kn;
-    double cn = 2.0 * prm->zeta * sqrt( kn * prm->mEff );
-
-    // gd is d(g)/dt exactly -- grad(g).u -- which is what makes the damper the
+    // gd is d(g)/dt exactly -- -grad(d).u -- which is what makes the damper the
     // rate conjugate of the spring and hence passive by construction.
-    double gd   = hx*u[0] + hy*u[1] - u[2];
+    double gd   = -( n[0]*u[0] + n[1]*u[1] + n[2]*u[2] );
     double ramp = g < prm->gRamp ? g / prm->gRamp : 1.0;
 
     double sElast = kn * g;
     double s      = sElast + cn * ramp * gd;
     if ( s < 0 ) s = 0;                          // no sticky separation
     out->s  = s;
-    out->fN = s * Gn;
+    out->fN = s;
 
     for ( int k = 0 ; k < 3 ; k++ ) {
-        out->fElast[k] = sElast * G[k];
-        out->f[k]      = s * G[k];
+        out->fElast[k] = sElast * n[k];
+        out->f[k]      = s * n[k];
     }
 
     // --- friction ---------------------------------------------------------
@@ -401,8 +419,11 @@ static int gndPointForceA( const GroundContactParams *prm, const ModelGround *gn
     // the tractive force. Anchored when the caller supplied anchor state, and
     // then run even at s == 0 -- an unloaded cone is what re-seats the anchor.
     if ( an && prm->enableFriction && gnd->mu > 0 ) {
+        double kt = prm->ktFrac * kn;            // kn already carries gain and w
+        double ct = 2.0 * prm->zeta * sqrt( kt * mEff );
+        if ( prm->dt > 0 && mImp > 0 ) ct /= 1.0 + ct * prm->dt / mImp;
         double ff[3];
-        gndAnchorFriction( prm, kn, gnd->mu * out->fN, out->n, p, u, an, ff );
+        gndAnchorFriction( prm, kt, ct, gnd->mu * out->fN, out->n, p, u, an, ff );
         for ( int k = 0 ; k < 3 ; k++ ) out->f[k] += ff[k];
         return 1;
     }
@@ -413,8 +434,7 @@ static int gndPointForceA( const GroundContactParams *prm, const ModelGround *gn
         double ut[3];
         for ( int k = 0 ; k < 3 ; k++ ) ut[k] = u[k] - un * out->n[k];
         double sp = sqrt( ut[0]*ut[0] + ut[1]*ut[1] + ut[2]*ut[2] );
-        double sc = -gndFricScale( gnd->mu * out->fN, sp, prm->vEps,
-                                   prm->dt, prm->mImpulse );
+        double sc = -gndFricScale( gnd->mu * out->fN, sp, prm->vEps, prm->dt, mImp );
         for ( int k = 0 ; k < 3 ; k++ ) out->f[k] += sc * ut[k];
     }
     return 1;
@@ -422,26 +442,71 @@ static int gndPointForceA( const GroundContactParams *prm, const ModelGround *gn
 
 // The stateless form: regularized Coulomb whatever prm->anchors says, which is
 // what every fixed-state sweep wants -- a sweep that silently re-seated
-// anchors would be testing the order it visited its samples in.
+// anchors would be testing the order it visited its samples in. Unit weight:
+// a corner of a 2 x 2 pad, which is what kn, mEff and mImpulse are quoted per.
 static int gndPointForce( const GroundContactParams *prm, const ModelGround *gnd,
                           const double p[3], const double u[3], GndPointForce *out ) {
-    return gndPointForceA( prm, gnd, p, u, NULL, out );
+    return gndPointForceA( prm, gnd, p, u, 1.0, NULL, out );
 }
 
-// The four corners of a shoe's ground pad, in shoe-local coordinates. The pad
-// is centred on the link: the shoe frame's origin is its own pin and the next
-// pin is at +linkLen on x, so centring keeps the corners away from the pins,
-// where two adjacent shoes' corners would otherwise land on the same world
-// point and double the local stiffness while leaving gaps between.
+// Sample k of a shoe's ground pad, in shoe-local coordinates, and its weight.
 //
-// Computed on demand rather than materialized: m113 would need 63*4*2 = 504
-// entries, and a new 504-entry model array is exactly the kind of thing that
-// overflows the dense validator's stack.
-static void gndPadCorner( const ModelTrack *tr, int corner, double t[3] ) {
+// The pad is centred on the link: the shoe frame's origin is its own pin and
+// the next pin is at +linkLen on x, so centring keeps the samples away from
+// the pins, where two adjacent shoes' end samples would otherwise land on the
+// same world point and double the local stiffness while leaving gaps between.
+//
+// An nx x ny grid with the ends included, k = ix + nx*iy, so a 2 x 2 pad's
+// samples ARE the old corners, in the old order (bit 0 = far end in x, bit 1 =
+// +y side) -- anchor slots and all. Trapezoid weights, scaled to sum to 4: the
+// rule is exact for a linear pressure field, which is the whole field under a
+// flat pad on a plane, so a finer grid changes nothing there; what it changes
+// is what the pad can see of a feature narrower than itself.
+//
+// Computed on demand rather than materialized: m113 at 2 x 2 would already
+// need 504 entries, and a new model array of that size is exactly the kind of
+// thing that overflows the dense validator's stack.
+static int gndPadSamples( const ModelTrack *tr ) { return tr->padNx * tr->padNy; }
+
+static void gndPadSample( const ModelTrack *tr, int k, double t[3], double *w ) {
+    int nx = tr->padNx, ny = tr->padNy;
+    int ix = k % nx, iy = k / nx;
     double x0 = 0.5 * ( tr->linkLen - tr->padLen );
-    t[0] = x0 + ( ( corner & 1 ) ? tr->padLen : 0.0 );
-    t[1] = ( ( corner & 2 ) ? 0.5 : -0.5 ) * tr->padWid;
+    t[0] = x0 + tr->padLen * ix / ( nx - 1 );
+    t[1] = tr->padWid * ( (double)iy / ( ny - 1 ) - 0.5 );
     t[2] = tr->padZ;
+    double wx = ( ix == 0 || ix == nx - 1 ) ? 0.5 : 1.0;
+    double wy = ( iy == 0 || iy == ny - 1 ) ? 0.5 : 1.0;
+    *w = 4.0 * wx * wy / ( ( nx - 1 ) * ( ny - 1 ) );
+}
+
+// The pad's centre and the radius of the circle holding every sample, both
+// shoe-local. A true distance is 1-Lipschitz, so if the centre is further than
+// that radius from the terrain, no sample can be touching it: the per-shoe
+// cull below is EXACT, not a heuristic, and it is what keeps a fine pad grid
+// from costing anything on the upper run.
+static void gndPadBound( const ModelTrack *tr, double c[3], double *rad ) {
+    c[0] = 0.5 * tr->linkLen;
+    c[1] = 0;
+    c[2] = tr->padZ;
+    *rad = 0.5 * sqrt( tr->padLen * tr->padLen + tr->padWid * tr->padWid );
+}
+
+// World position of a shoe-local point, p = r + E^T * t with E = Xa[j][0..2][0..2]
+// mapping base -> body and r the frame origin.
+static void gndShoePoint( double Xj[6][6], const double r[3], const double t[3], double p[3] ) {
+    for ( int k = 0 ; k < 3 ; k++ )
+        p[k] = r[k] + Xj[0][k]*t[0] + Xj[1][k]*t[1] + Xj[2][k]*t[2];
+}
+
+// Whether shoe j's pad might touch the terrain at all (see gndPadBound).
+static int gndShoeNearGround( const ModelTrack *tr, const ModelTerrain *tn,
+                              double Xj[6][6], const double r[3] ) {
+    double c[3], rad, pc[3], d, n[3];
+    gndPadBound( tr, c, &rad );
+    gndShoePoint( Xj, r, c, pc );
+    if ( !terrainSdf( tn, pc, &d, n ) ) return 0;
+    return d <= rad;
 }
 
 // Every body receiving a ground wrench must have been generated with external
@@ -457,7 +522,7 @@ static int groundContactCheckModel( const Model *mdl, char *err, int errSize ) {
         return 1;
     }
     if ( mdl->ground.terrain.kind == TERRAIN_NONE ) {
-        snprintf( err, errSize, "ground: no terrain declared -- the block needs a 'plane' line" );
+        snprintf( err, errSize, "ground: no terrain declared -- the block needs a 'plane' line or a 'profile'" );
         return 1;
     }
     for ( int t = 0 ; t < mdl->ntrack ; t++ ) {
@@ -491,21 +556,27 @@ static void groundContactFext( const Model *mdl, const GroundContactParams *prm,
         const ModelTrack *tr = &mdl->track[ t ];
         if ( !tr->hasPad ) continue;
 
+        int ns = gndPadSamples( tr );
         for ( int i = 0 ; i < tr->shoes ; i++ ) {
             int j = tr->shoe0 + i;
 
             double r[3];
             xformOrigin( Xa[j], r );             // shoe frame origin, world
 
-            for ( int corner = 0 ; corner < 4 ; corner++ ) {
-                double tl[3];
-                gndPadCorner( tr, corner, tl );
+            // Exact cull: no sample of this pad can be touching (gndPadBound).
+            // Its anchors are dropped exactly as a clear sample's would be.
+            if ( !gndShoeNearGround( tr, &mdl->ground.terrain, Xa[j], r ) ) {
+                if ( prm->anchors )
+                    for ( int k = 0 ; k < ns ; k++ ) prm->anchors->pt[ j ][ k ].on = 0;
+                continue;
+            }
 
-                // World position: p = r + E^T * t, with E = Xa[j][0..2][0..2]
-                // mapping base -> body.
+            for ( int smp = 0 ; smp < ns ; smp++ ) {
+                double tl[3], w;
+                gndPadSample( tr, smp, tl, &w );
+
                 double p[3];
-                for ( int k = 0 ; k < 3 ; k++ )
-                    p[k] = r[k] + Xa[j][0][k]*tl[0] + Xa[j][1][k]*tl[1] + Xa[j][2][k]*tl[2];
+                gndShoePoint( Xa[j], r, tl, p );
 
                 // Material velocity, body frame first: the frame origin's own
                 // velocity plus omega x t. (At t = 0 this collapses to the bare
@@ -521,8 +592,8 @@ static void groundContactFext( const Model *mdl, const GroundContactParams *prm,
                     u[k] = Xa[j][0][k]*ub[0] + Xa[j][1][k]*ub[1] + Xa[j][2][k]*ub[2];
 
                 GndPointForce pf;
-                GndAnchor *an = prm->anchors ? &prm->anchors->pt[ j ][ corner ] : NULL;
-                if ( !gndPointForceA( prm, &mdl->ground, p, u, an, &pf ) ) continue;
+                GndAnchor *an = prm->anchors ? &prm->anchors->pt[ j ][ smp ] : NULL;
+                if ( !gndPointForceA( prm, &mdl->ground, p, u, w, an, &pf ) ) continue;
 
                 double mx = p[1]*pf.f[2] - p[2]*pf.f[1];
                 double my = p[2]*pf.f[0] - p[0]*pf.f[2];
@@ -554,31 +625,32 @@ static double groundContactPotential( const Model *mdl, const GroundContactParam
         const ModelTrack *tr = &mdl->track[ t ];
         if ( !tr->hasPad ) continue;
 
+        int ns = gndPadSamples( tr );
         for ( int i = 0 ; i < tr->shoes ; i++ ) {
             int j = tr->shoe0 + i;
             double r[3];
             xformOrigin( Xa[j], r );
+            if ( !gndShoeNearGround( tr, &mdl->ground.terrain, Xa[j], r ) ) continue;
 
-            for ( int corner = 0 ; corner < 4 ; corner++ ) {
-                double tl[3], p[3], h, hx, hy;
-                gndPadCorner( tr, corner, tl );
-                for ( int k = 0 ; k < 3 ; k++ )
-                    p[k] = r[k] + Xa[j][0][k]*tl[0] + Xa[j][1][k]*tl[1] + Xa[j][2][k]*tl[2];
-                if ( !terrainAt( &mdl->ground.terrain, p[0], p[1], &h, &hx, &hy ) ) continue;
-                double g = h - p[2];
+            for ( int smp = 0 ; smp < ns ; smp++ ) {
+                double tl[3], p[3], w, d, nn[3];
+                gndPadSample( tr, smp, tl, &w );
+                gndShoePoint( Xa[j], r, tl, p );
+                if ( !terrainSdf( &mdl->ground.terrain, p, &d, nn ) ) continue;
+                double g = -d;
                 if ( g <= 0 ) continue;
-                U += 0.5 * kn * g * g;
+                U += 0.5 * w * kn * g * g;
 
                 // The anchor springs store energy too, and a parked vehicle on
                 // a slope keeps a fair amount of it there: without this term a
-                // corner loading its anchor looks like energy leaving.
-                const GndAnchor *an = prm->anchors ? &prm->anchors->pt[ j ][ corner ] : NULL;
+                // sample loading its anchor looks like energy leaving.
+                const GndAnchor *an = prm->anchors ? &prm->anchors->pt[ j ][ smp ] : NULL;
                 if ( an && an->on && prm->enableFriction && mdl->ground.mu > 0 ) {
                     double r[3], z2 = 0;
                     for ( int k = 0 ; k < 3 ; k++ ) r[k] = p[k] - an->a[k];
                     double rn = r[0]*an->n[0] + r[1]*an->n[1] + r[2]*an->n[2];
                     for ( int k = 0 ; k < 3 ; k++ ) { double z = r[k] - rn*an->n[k]; z2 += z*z; }
-                    U += 0.5 * prm->ktFrac * kn * z2;
+                    U += 0.5 * w * prm->ktFrac * kn * z2;
                 }
             }
         }

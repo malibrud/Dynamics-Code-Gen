@@ -83,6 +83,12 @@ def load(path):
                     kv = dict(re.findall(r"(\w+)=(\S+)", body))
                     meta["terrain"] = ([float(v) for v in kv["n"].split(";")],
                                        float(kv["d"]))
+                elif body.startswith("terrain polyline"):
+                    # A profile, already tessellated by the harness: x:z
+                    # pairs, fillets and arcs included, rays run out 20 m.
+                    pts = body.split("pts=", 1)[1].strip().strip(";")
+                    meta["profile"] = np.array(
+                        [[float(a) for a in p.split(":")] for p in pts.split(";")])
                 else:
                     # "tracks=2" on the model line is a count; the track list
                     # is built from the per-track lines below it.
@@ -216,7 +222,20 @@ def band(c, meta, out, dark):
             gy = c["%s_roller0_y" % tr["name"]][row]
             xs = np.linspace(sx.min() - 0.6, sx.max() + 0.6, 2)
             gz = terrainZ(meta, xs, gy)
-            if gz is not None:
+            if "profile" in meta:
+                # Cut to the band's neighbourhood so equal aspect stays on
+                # the band rather than on 40 m of run-out.
+                pr = meta["profile"]
+                keep = (pr[:, 0] >= xs[0]) & (pr[:, 0] <= xs[-1])
+                ix = np.where(keep)[0]
+                if len(ix):
+                    lo, hi = max(ix[0] - 1, 0), min(ix[-1] + 2, len(pr))
+                    seg = pr[lo:hi].copy()
+                    seg[:, 0] = np.clip(seg[:, 0], xs[0], xs[-1])
+                    a.plot(seg[:, 0], seg[:, 1], color=secondary, lw=1.2, ls="--")
+                    a.annotate("terrain", (seg[-1, 0], seg[-1, 1]), ha="right",
+                               va="top", fontsize=8, color=secondary)
+            elif gz is not None:
                 a.plot(xs, gz, color=secondary, lw=1.2, ls="--")
                 a.annotate("terrain", (xs[-1], gz[-1]), ha="right", va="top",
                            fontsize=8, color=secondary)

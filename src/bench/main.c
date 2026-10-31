@@ -170,7 +170,7 @@ static void reportContact( const char *path, double nsGen ) {
     int pairs = 0;
     for ( int t = 0 ; t < g_mdl.ntrack ; t++ )
         pairs += g_mdl.track[t].shoes * g_mdl.track[t].nroller;
-    int pts = g_mdl.ground.npoint;
+    int pts = g_mdl.ground.nsample;
 
     benchContact( cBase, 0.05 );                       // warm-up
     double nsBase = benchContact( cBase,   0.30 );
