@@ -267,6 +267,13 @@ static void poiWorldVel( const ModelPoi *poi, double Xa[][6][6], double v[][6], 
 // second formulation of "torque on your own joint" -- act is NULL-able
 // exactly like fext, and only read when some element actually has 'input'.
 // ---------------------------------------------------------------------------
+// Optional capture of the TREE system just before its solve: H (nv x nv,
+// row-major) and rhs = tau - C + Q_elements. For a harness that adds terms of
+// its own to the same equations -- src/belt/belt_validate.cpp adds each ALE
+// belt's mass, bias and length row. NULL (the default) captures nothing.
+static double *denseCaptureH = NULL;
+static double *denseCaptureRhs = NULL;
+
 static void fd_dense_full( const Model *mdl, const double *q, const double *qd,
                            const double *tau, const double *fext, const double *act,
                            double *qdd_out, double *K_out, double *delta_out ) {
@@ -514,6 +521,12 @@ static void fd_dense_full( const Model *mdl, const double *q, const double *qd,
     for ( int r = 0 ; r < nv ; r++ ) {
         rhs[r] = tau[r] - C[r] + elemQ[r];
         for ( int c = 0 ; c < nv ; c++ ) A[ r*nv + c ] = H[r][c];
+    }
+    if ( denseCaptureH && denseCaptureRhs ) {
+        for ( int r = 0 ; r < nv ; r++ ) {
+            denseCaptureRhs[ r ] = rhs[ r ];
+            for ( int c = 0 ; c < nv ; c++ ) denseCaptureH[ r*nv + c ] = H[r][c];
+        }
     }
     linsolve( nv, A, rhs, qdd_out );
 

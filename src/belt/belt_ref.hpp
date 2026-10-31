@@ -107,6 +107,26 @@ static void beltQuatToR( const double *Q, double R[ 3 ][ 3 ] ) {
     R[ 2 ][ 0 ] = 2 * s * ( x * z - w * y );     R[ 2 ][ 1 ] = 2 * s * ( y * z + w * x );     R[ 2 ][ 2 ] = 1 - 2 * s * ( x * x + y * y );
 }
 
+// A station's material, in hull coordinates: position, and velocity for the
+// local speeds u. The velocity is linear in u, so with u = e_r it is the
+// station's partial velocity v_r -- what maps a force on the station into
+// generalized forces.
+static void beltStationKin( const BeltDesc &d, const double *qs, const double *u, double staU,
+                            double r[ 3 ], double v[ 3 ] ) {
+    typedef Dual<double> D;
+    D qsd[ BELT_MAX_SHAPE ];
+    for ( int i = 0 ; i < d.nshape ; i++ ) qsd[ i ] = D( qs[ i ], u[ 7 + i ] );
+    static BeltGeo<D> g;
+    beltPoints( d, qsd, &g );
+    BeltPt<D> p = beltStationPt( d, g, staU );
+    const double sdot = -d.end[ d.spr ].r * u[ 6 ];
+    double c = sdot - p.ell.d;
+    r[ 0 ] = p.x.v;  r[ 1 ] = d.y;  r[ 2 ] = p.z.v;
+    v[ 0 ] = u[ 3 ] + ( u[ 1 ] * r[ 2 ] - u[ 2 ] * r[ 1 ] ) + p.x.d + p.tx.v * c;
+    v[ 1 ] = u[ 4 ] + ( u[ 2 ] * r[ 0 ] - u[ 0 ] * r[ 2 ] );
+    v[ 2 ] = u[ 5 ] + ( u[ 0 ] * r[ 1 ] - u[ 1 ] * r[ 0 ] ) + p.z.d + p.tz.v * c;
+}
+
 struct BeltRef {
     int    nloc;
     int    vi[ BELT_MAX_LOC ];                // model v index of each local slot
@@ -117,6 +137,9 @@ struct BeltRef {
     double Kdot_u;                            // (dK/dt) . u
     double P;                                 // belt length
     double T, V;                              // energies, for tests
+    double Qsta[ BELT_MAX_LOC ];              // generalized force of the station forces
+    double staPos[ 4 * BELT_MAX_NODES ][ 3 ]; // world position of each station's material
+    double staVel[ 4 * BELT_MAX_NODES ][ 3 ]; // and its world velocity
 };
 
 // M by polarization: T is a homogeneous quadratic in u, so T(e_i + e_j) -
@@ -140,7 +163,10 @@ static void beltMass( const BeltDesc &d, const B *qs, B M[ BELT_MAX_LOC ][ BELT_
 }
 
 // Everything the generated belt code computes, from the full model state.
-static void beltReference( const BeltDesc &d, const double *q, const double *qd, BeltRef *o ) {
+// fsta (may be NULL) holds a WORLD-frame force on each station's material,
+// 3 per station -- the trailing fext slots of the generated function.
+static void beltReference( const BeltDesc &d, const double *q, const double *qd, BeltRef *o,
+                           const double *fsta = nullptr ) {
     const int n = beltNloc( d ), ns = d.nshape;
     o->nloc = n;
     for ( int i = 0 ; i < 6 ; i++ ) o->vi[ i ] = d.rootVi + i;
@@ -233,4 +259,26 @@ static void beltReference( const BeltDesc &d, const double *q, const double *qd,
     for ( int i = 0 ; i < n ; i++ ) T += 0.5 * u[ i ] * p[ i ];
     o->T = T;
     o->V = beltPotential( d, qs, gb, gp );
+
+    // Stations: world kinematics, and the generalized force of a world-frame
+    // force on each, Q_r = v_r . (R^T f).
+    for ( int i = 0 ; i < n ; i++ ) o->Qsta[ i ] = 0.0;
+    for ( int s = 0 ; s < d.nsta ; s++ ) {
+        double r[ 3 ], v[ 3 ];
+        beltStationKin( d, qs, u, d.sta[ s ], r, v );
+        for ( int i = 0 ; i < 3 ; i++ ) {
+            o->staPos[ s ][ i ] = pos[ i ] + R[ i ][ 0 ] * r[ 0 ] + R[ i ][ 1 ] * r[ 1 ] + R[ i ][ 2 ] * r[ 2 ];
+            o->staVel[ s ][ i ] = R[ i ][ 0 ] * v[ 0 ] + R[ i ][ 1 ] * v[ 1 ] + R[ i ][ 2 ] * v[ 2 ];
+        }
+        if ( !fsta ) continue;
+        double fb[ 3 ];
+        for ( int i = 0 ; i < 3 ; i++ ) fb[ i ] = R[ 0 ][ i ] * fsta[ 3 * s ] + R[ 1 ][ i ] * fsta[ 3 * s + 1 ] + R[ 2 ][ i ] * fsta[ 3 * s + 2 ];
+        double e[ BELT_MAX_LOC ] = { 0 };
+        for ( int k = 0 ; k < n ; k++ ) {
+            e[ k ] = 1.0;
+            beltStationKin( d, qs, e, d.sta[ s ], r, v );
+            e[ k ] = 0.0;
+            o->Qsta[ k ] += v[ 0 ] * fb[ 0 ] + v[ 1 ] * fb[ 1 ] + v[ 2 ] * fb[ 2 ];
+        }
+    }
 }

@@ -1,5 +1,7 @@
 #pragma once
 #include <vector>
+#include <map>
+#include <string>
 #include <inttypes.h>
 #include <assert.h>
 #include "joint.h"
@@ -67,6 +69,16 @@ struct System{
     int nc = 0;                    // total constraint rows, set by gen_loops()
     vector<vector<string>> Kentry; // nc x nv expressions ("0" = structural zero)
     vector<string> kfulName;       // nc RHS temps (k + kstab of RBDA eq 8.35)
+
+    // ALE belts (gen_belt_kane.h). Velocity coordinates nvTree .. nv-1 are
+    // belt node deflections, which no body owns. A belt's mass and bias are
+    // ADDED to the tree's H and C by gen_solve_qdd, and its length row is
+    // appended after the loop rows by gen_loops.
+    int nvTree = 0;
+    map<pair<int, int>, string> Hbelt;   // (r, c), r >= c: belt part of H_rc
+    vector<string> Cbelt;                // per v index, "0" where untouched
+    vector<vector<string>> beltK;        // one nv-wide row per belt
+    vector<string> beltKful;
 
     // Points of interest and force elements (TSDA/RSDA). A poi is a named
     // point fixed to a body ("body" -1 = fixed base); a TSDA anchor *is* a

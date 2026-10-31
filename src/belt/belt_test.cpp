@@ -377,8 +377,10 @@ static void testDynamics() {
     {
         BeltDesc d = makeDesc( false );
         double e1, e2, m1, m2, sc;
-        run( d, false, 2e-3, tEnd, &e1, &m1, &sc );
-        run( d, false, 1e-3, tEnd, &e2, &m2, &sc );
+        // Finer than (A): the free hull's attitude rates put 2e-3 just
+        // outside the asymptotic range (ratio ~12 there, 16 here).
+        run( d, false, 1e-3, tEnd, &e1, &m1, &sc );
+        run( d, false, 5e-4, tEnd, &e2, &m2, &sc );
         printf( "belt: (B) hull free: energy error %.3e / %.3e (ratio %.1f), relative momentum change %.3e / %.3e (ratio %.1f) (KE %.3g J)\n",
                 e1, e2, e1 / e2, m1, m2, m1 / m2, sc );
         CHECK( e2 < 1e-5, "(B) energy error %.3e", e2 );

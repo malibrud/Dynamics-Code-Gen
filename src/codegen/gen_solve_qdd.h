@@ -2,6 +2,7 @@
 
 #include <stdio.h>
 #include <assert.h>
+#include <algorithm>
 #include "system.h"
 #include "prln.h"
 
@@ -27,7 +28,8 @@ void gen_solve_qdd( FILE *f, System *sys ) {
     int NV = sys->nv;
 
     // Which body owns each velocity coordinate, for the structural-zero test.
-    vector<int> bodyOf( NV );
+    // Belt node coordinates (nvTree and up) belong to no body: -1.
+    vector<int> bodyOf( NV, -1 );
     for ( int i = 0 ; i < NB ; i++ ) {
         int w = sys->jtype[ i ] == J_FLOATING ? 6 : 1;
         for ( int k = 0 ; k < w ; k++ ) bodyOf[ sys->vidx[ i ] + k ] = i;
@@ -37,30 +39,70 @@ void gen_solve_qdd( FILE *f, System *sys ) {
     // coordinate that precedes r on the path to the base. Within a floating
     // body's 6-wide block the coordinates form a chain; the block's first
     // coordinate points at the parent body's LAST one.
-    vector<int> lam( NV );
+    // The tree's own expanded parent array (RBDA Table 6.4).
+    vector<int> lamTree( NV, -1 );
     for ( int i = 0 ; i < NB ; i++ ) {
         int v0 = sys->vidx[ i ], w = sys->jtype[ i ] == J_FLOATING ? 6 : 1;
         int par = sys->parent[ i ];
-        lam[ v0 ] = par == -1 ? -1
-                  : sys->vidx[ par ] + ( sys->jtype[ par ] == J_FLOATING ? 6 : 1 ) - 1;
-        for ( int k = 1 ; k < w ; k++ ) lam[ v0 + k ] = v0 + k - 1;
+        lamTree[ v0 ] = par == -1 ? -1
+                      : sys->vidx[ par ] + ( sys->jtype[ par ] == J_FLOATING ? 6 : 1 ) - 1;
+        for ( int k = 1 ; k < w ; k++ ) lamTree[ v0 + k ] = v0 + k - 1;
     }
 
-    // lam must reproduce H's sparsity pattern exactly, or the factorization
-    // would skip a nonzero: H_rc is nonzero iff one of r, c is reachable from
-    // the other by walking lam. That is the same relation crbaHasEntry() tests
-    // at body level, so the two must agree on every pair. Costs O(nv^2) here
-    // and nothing at runtime. Also checks Featherstone's lam[r] < r, which the
-    // factorization's reverse-order sweep depends on.
-    for ( int r = 0 ; r < NV ; r++ ) {
-        assert( lam[ r ] < r );
-        for ( int c = 0 ; c < NV ; c++ ) {
-            bool viaLam = false;
-            for ( int k = r ; k != -1 ; k = lam[ k ] ) if ( k == c ) viaLam = true;
-            for ( int k = c ; k != -1 ; k = lam[ k ] ) if ( k == r ) viaLam = true;
-            assert( viaLam == crbaHasEntry( sys, bodyOf[ r ], bodyOf[ c ] ) );
+    // H's nonzero pattern: the CRBA's branch structure, plus whatever the ALE
+    // belts couple (hull, sprocket, idler chain and nodes, all to each other).
+    auto treeEntry = [&]( int r, int c ) {
+        return bodyOf[ r ] >= 0 && bodyOf[ c ] >= 0 && crbaHasEntry( sys, bodyOf[ r ], bodyOf[ c ] );
+    };
+    auto inPattern = [&]( int r, int c ) {   // r >= c
+        return treeEntry( r, c ) || sys->Hbelt.count( make_pair( r, c ) ) > 0;
+    };
+
+    // lam is the ELIMINATION TREE of that pattern under the factorization's
+    // own order (last coordinate first): a row's parent is its largest
+    // below-diagonal column once the fill from eliminating its descendants is
+    // in, and eliminating it fills its parent's row with the rest. The
+    // factorization walks every lam ancestor of a row, so the filled pattern
+    // is contained in those walks; entries on a walk that are neither CRBA
+    // nor belt are written as explicit zeros below.
+    //
+    // For a pure tree the pattern IS "one coordinate is a lam-ancestor of the
+    // other", there is no fill, and this reproduces the tree's array exactly
+    // -- asserted, so the generalization cannot change a tree model. A belt's
+    // node coordinates come last, are eliminated first, and fill only among
+    // the hull, sprocket and idler-chain coordinates they already couple.
+    vector<vector<int>> rowPat( NV );
+    for ( int r = 0 ; r < NV ; r++ ) for ( int c = 0 ; c < r ; c++ ) if ( inPattern( r, c ) ) rowPat[ r ].push_back( c );
+    vector<int> lam( NV, -1 );
+    for ( int k = NV - 1 ; k >= 0 ; k-- ) {
+        if ( rowPat[ k ].empty() ) continue;
+        int par = *max_element( rowPat[ k ].begin(), rowPat[ k ].end() );
+        lam[ k ] = par;
+        for ( int c : rowPat[ k ] ) {
+            if ( c == par ) continue;
+            if ( find( rowPat[ par ].begin(), rowPat[ par ].end(), c ) == rowPat[ par ].end() ) rowPat[ par ].push_back( c );
         }
     }
+    for ( int r = 0 ; r < NV ; r++ ) assert( lam[ r ] < r );
+    if ( sys->Hbelt.empty() ) {
+        // lam must reproduce H's sparsity pattern exactly, or the
+        // factorization would skip a nonzero: H_rc is nonzero iff one of r, c
+        // is reachable from the other by walking lam -- the relation
+        // crbaHasEntry() tests at body level.
+        for ( int r = 0 ; r < NV ; r++ ) {
+            assert( lam[ r ] == lamTree[ r ] );
+            for ( int c = 0 ; c < NV ; c++ ) {
+                bool viaLam = false;
+                for ( int k = r ; k != -1 ; k = lam[ k ] ) if ( k == c ) viaLam = true;
+                for ( int k = c ; k != -1 ; k = lam[ k ] ) if ( k == r ) viaLam = true;
+                assert( viaLam == crbaHasEntry( sys, bodyOf[ r ], bodyOf[ c ] ) );
+            }
+        }
+    }
+    auto onWalk = [&]( int r, int c ) {      // c == r or c a lam-ancestor of r
+        for ( int k = r ; k != -1 ; k = lam[ k ] ) if ( k == c ) return true;
+        return false;
+    };
 
     prln( "" );
     prln( "// Solve H*qdd = tau - C for qdd, via the sparse L^T D L factorization" );
@@ -88,18 +130,32 @@ void gen_solve_qdd( FILE *f, System *sys ) {
     prln( "double H[ %d ];", NV * NV );
     for ( int r = 0 ; r < NV ; r++ ) {
         string row;
-        for ( int c = 0 ; c <= r ; c++ )
-            if ( crbaHasEntry( sys, bodyOf[ r ], bodyOf[ c ] ) )
-                row += format( "H[ {} ] = H_{}_{}; ", r * NV + c, r, c );
+        for ( int c = 0 ; c <= r ; c++ ) {
+            if ( !onWalk( r, c ) ) continue;
+            auto bt = sys->Hbelt.find( make_pair( r, c ) );
+            string e = treeEntry( r, c ) ? format( "H_{}_{}", r, c ) : ""s;
+            if ( bt != sys->Hbelt.end() ) e = e.empty() ? bt->second : e + " + " + bt->second;
+            if ( e.empty() ) e = "0.0";             // fill: on the walk, but zero
+            row += format( "H[ {} ] = {}; ", r * NV + c, e );
+        }
         if ( !row.empty() ) prln( "%s", row.c_str() );
     }
 
-    if ( sys->loops.empty() ) {
+    // tau - C (+ force elements), where a belt adds its bias to C and a belt
+    // node coordinate has no tree C at all.
+    auto rhsOf = [&]( int k ) {
+        string rhs = format( "tau[ {} ]", k );
+        if ( bodyOf[ k ] >= 0 ) rhs += format( " - C{}", k );
+        if ( !sys->Cbelt.empty() && sys->Cbelt[ k ] != "0" ) rhs += " - " + paren( sys->Cbelt[ k ] );
+        if ( !sys->Qentry.empty() && sys->Qentry[ k ] != "0" ) rhs += " + " + sys->Qentry[ k ];
+        return rhs;
+    };
+
+    if ( sys->nc == 0 ) {
         prln( "double rhs[ %d ] = {", NV );
         prln_indent_level++;
         for ( int k = 0 ; k < NV ; k++ ) {
-            string rhs = format( "tau[ {} ] - C{}", k, k );
-            if ( !sys->Qentry.empty() && sys->Qentry[ k ] != "0" ) rhs += " + " + sys->Qentry[ k ];
+            string rhs = rhsOf( k );
             prln( "%s,", rhs.c_str() );
         }
         prln_indent_level--;
@@ -128,9 +184,7 @@ void gen_solve_qdd( FILE *f, System *sys ) {
     prln( "double B[ %d ] = {", NV * M );
     prln_indent_level++;
     for ( int r = 0 ; r < NV ; r++ ) {
-        string row = format( "tau[ {} ] - C{}", r, r );
-        if ( !sys->Qentry.empty() && sys->Qentry[ r ] != "0" ) row += " + " + sys->Qentry[ r ];
-        row += ", ";
+        string row = rhsOf( r ) + ", ";
         for ( int c = 0 ; c < NC ; c++ ) {
             const string &e = sys->Kentry[ c ][ r ];
             row += ( e == "0" ? "0.0"s : e ) + ", ";

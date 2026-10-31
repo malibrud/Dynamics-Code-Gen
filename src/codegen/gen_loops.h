@@ -165,8 +165,21 @@ static void loopAnchorBase( System *sys, int body, const double t[3], string p[3
     }
 }
 
+// The belts' inextensibility rows (gen_belt_kane.h) go after every loop row:
+// same K / kful form, same method-2 solve.
+static void appendBeltRows( System *sys ) {
+    for ( size_t b = 0 ; b < sys->beltK.size() ; b++ ) {
+        sys->Kentry.push_back( sys->beltK[ b ] );
+        sys->kfulName.push_back( sys->beltKful[ b ] );
+        sys->nc++;
+    }
+}
+
 void gen_loops( FILE *f, System *sys ) {
-    if ( sys->loops.empty() ) return;
+    if ( sys->loops.empty() ) {
+        appendBeltRows( sys );
+        return;
+    }
     prln_file = f;
     int NL = (int)sys->loops.size();
     int NV = sys->nv;
@@ -365,4 +378,5 @@ void gen_loops( FILE *f, System *sys ) {
         prln( "" );
         row0 += ncl;
     }
+    appendBeltRows( sys );
 }

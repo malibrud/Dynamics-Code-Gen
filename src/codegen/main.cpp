@@ -13,6 +13,7 @@
 #include "gen_loops.h"
 #include "gen_solve_qdd.h"
 #include "gen_observe.h"
+#include "gen_belt_kane.h"
 
 int main( int argc, char **argv ) {
     if ( argc < 2 ) {
@@ -129,6 +130,16 @@ int main( int argc, char **argv ) {
     }
     sys.nact = mdl.nact;
 
+    // ALE belts: finish each description (design branches, design length),
+    // which the C loader cannot do -- it needs the templated geometry.
+    vector<BeltDesc> belts;
+    for ( int b = 0 ; b < mdl.nbelt ; b++ ) {
+        BeltDesc d = mdl.belt[ b ].d;
+        beltFinish( &d );
+        belts.push_back( d );
+    }
+    sys.nvTree = mdl.nvTree;
+
     // sys.grav seeds the RNEA acceleration recursion with -a_grav, so negate
     // the physical gravity from the file. numStr keeps zero components "0".
     for ( int k = 0 ; k < 3 ; k++ ) sys.grav.v[ 3 + k ] = numStr( -mdl.gravity[ k ] );
@@ -139,15 +150,17 @@ int main( int argc, char **argv ) {
         fprintf( stderr, "codegen: cannot write '%s'\n", outPath );
         return 1;
     }
-    gen_prelude( f, mdl.nloop > 0 );
+    gen_prelude( f, mdl.nloop > 0 || mdl.nbelt > 0 );
     gen_fwd_dyn_crba( f, &sys );
     gen_body_inertias( f, &sys );
     gen_rnea_C( f, &sys );
     gen_crba_H( f, &sys );
     gen_elems( f, &sys );
+    gen_belt_kane( f, &sys, belts, mdl.nbod );
     gen_loops( f, &sys );
     gen_solve_qdd( f, &sys );
     gen_observe( f, &sys );
+    gen_belt_stations( f, belts );
     fclose( f );
 
     return 0;

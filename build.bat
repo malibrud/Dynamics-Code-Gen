@@ -7,7 +7,7 @@ set SRC=%ROOT%src
 
 rem Every model in this list is generated, validated against the dense
 rem reference, and benchmarked. The build fails on any disagreement.
-set MODELS=threelink fourlink elbow stanford gantry pendulums bintree satellite fourbar rrrs slidercrank quartercar springpend halfcar hmmwv hmmwv_pitman track_min track_demo m113
+set MODELS=threelink fourlink elbow stanford gantry pendulums bintree satellite fourbar rrrs slidercrank quartercar springpend halfcar hmmwv hmmwv_pitman track_min track_demo m113 track_min_ale m113_ale
 
 rem Named models on the command line replace that list, so one model can be taken
 rem through the whole pipeline on its own while it is being debugged:
@@ -111,6 +111,12 @@ rem valbench <name>: generate dynamics_<name>.c from models\<name>.mech,
 rem validate it against the dense reference, and benchmark it.
 rem ---------------------------------------------------------------------------
 :valbench
+rem Models with an ALE belt (named *_ale) take their own path, below.
+set "MNAME=%1"
+if "!MNAME:~-4!"=="_ale" (
+    call :valale %1
+    exit /b !errorlevel!
+)
 echo === %1: generate, validate, benchmark ===
 pushd "%BUILD%"
 "%BUILD%\codegen.exe" "%ROOT%models\%1.mech" dynamics_%1.c
@@ -167,6 +173,38 @@ if errorlevel 1 (
 "%BUILD%\sim_%1.exe" "%ROOT%models\%1.mech"
 if errorlevel 1 (
     echo SIM CHECK FAILED for %1.
+    popd
+    exit /b 1
+)
+popd
+exit /b 0
+
+rem ---------------------------------------------------------------------------
+rem valale <name>: a model with ALE belts. Generate it and check it against
+rem src\belt\belt_validate.cpp -- the dense tree plus each belt's numeric
+rem reference -- instead of src\validate, whose dense reference has no belt.
+rem The belt code is long straight-line code with tens of thousands of temps
+rem per belt, more than the default 1 MB stack holds, hence /STACK.
+rem Contact, sim and bench do not handle belts yet.
+rem ---------------------------------------------------------------------------
+:valale
+echo === %1: generate, validate against the belt reference ===
+pushd "%BUILD%"
+"%BUILD%\codegen.exe" "%ROOT%models\%1.mech" dynamics_%1.c
+if errorlevel 1 (
+    echo Code generation failed for %1.
+    popd
+    exit /b 1
+)
+cl /nologo /O2 /EHsc /std:c++20 /Febelt_validate_%1.exe /Fo"%BUILD%\\" "%SRC%\belt\belt_validate.cpp" "%BUILD%\dynamics_%1.c" /link /STACK:33554432
+if errorlevel 1 (
+    echo Belt validation build failed for %1.
+    popd
+    exit /b 1
+)
+"%BUILD%\belt_validate_%1.exe" "%ROOT%models\%1.mech"
+if errorlevel 1 (
+    echo VALIDATION FAILED: dynamics_%1.c disagrees with the belt reference.
     popd
     exit /b 1
 )

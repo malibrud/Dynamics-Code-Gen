@@ -92,6 +92,8 @@ struct BeltGeo {
     BV2<S> hm[ BELT_MAX_NODES ];   // Hermite tangent at each node
     int npiece;
     BeltPiece<S> piece[ BELT_MAX_PIECES ];
+    int lower0;               // index of the lower run's first piece (TL -> node 0)
+    S pieceL0[ BELT_MAX_PIECES ];  // arc length from the origin to each piece's start
     int npt;
     BeltPt<S> pt[ BELT_MAX_PTS ];
     S P;                      // belt length
@@ -227,6 +229,7 @@ void beltPath( const BeltDesc &d, const S *qs, BeltGeo<S> *g ) {
     const double twoPi = 2.0 * M_PI;
     // Lower run (TL -> nodes -> TR), as a block, since both orders use it.
     auto lower = [&]() {
+        g->lower0 = g->npiece;
         beltAddStraight( g, g->tl, g->node[ 0 ] );
         for ( int k = 0 ; k < n - 1 ; k++ ) beltAddHermite( g, g->node[ k ], g->hm[ k ], g->node[ k + 1 ], g->hm[ k + 1 ] );
         beltAddStraight( g, g->node[ n - 1 ], g->tr );
@@ -250,6 +253,18 @@ void beltPath( const BeltDesc &d, const S *qs, BeltGeo<S> *g ) {
 
 // The quadrature points of every piece, with their arc length from the
 // origin, and the belt length P = sum of the mass elements.
+//
+// ell INSIDE A HERMITE SPAN is prefix + len * xi, proportional to the span
+// parameter, rather than the integral of |dX/dxi| up to xi. ell enters only
+// through the material's flow speed relative to the nodes, c = sdot - dl/dt,
+// and the proportional form is exact wherever the span is uniformly
+// parametrized -- which the centred Catmull-Rom tangents make nearly so, and
+// straights and arcs are exactly. What it buys is locality: the integral form
+// cost four square roots per point and carried their first and second
+// derivatives through every shape coordinate, and made up three quarters of
+// the generated bias. Any smooth ell leaves T a function of the state, so the
+// discrete belt is still exactly conservative; only how the kinetic energy is
+// distributed inside a span changes, by the span's non-uniformity.
 template <class S>
 void beltPoints( const BeltDesc &d, const S *qs, BeltGeo<S> *g ) {
     beltPath( d, qs, g );
@@ -257,6 +272,7 @@ void beltPoints( const BeltDesc &d, const S *qs, BeltGeo<S> *g ) {
     S prefix = bc<S>( 0.0 );
     for ( int pi = 0 ; pi < g->npiece ; pi++ ) {
         const BeltPiece<S> &p = g->piece[ pi ];
+        g->pieceL0[ pi ] = prefix;
         if ( p.kind == BP_STRAIGHT ) {
             BV2<S> e = p.b - p.a;
             S len = p.len;
@@ -298,10 +314,9 @@ void beltPoints( const BeltDesc &d, const S *qs, BeltGeo<S> *g ) {
                 q.tz = X1.z / sp;
                 q.kappa = ( X1.x * X2.z - X1.z * X2.x ) / ( sp * sp * sp );
                 q.W = sp * kGl4w[ k ];
-                // Arc length to this point: the same 4-point rule on [0, t].
-                S part = bc<S>( 0.0 );
-                for ( int m = 0 ; m < 4 ; m++ ) part = part + hermiteSpeed( p, t * kGl4x[ m ] ) * ( t * kGl4w[ m ] );
-                q.ell = prefix + part;
+                // Arc length to this point, taken PROPORTIONAL to the span
+                // parameter -- see the note on ell above beltPoints.
+                q.ell = prefix + p.len * t;
             }
         }
         prefix = prefix + p.len;
@@ -332,6 +347,43 @@ BV2<S> beltStation( const BeltDesc &d, const BeltGeo<S> &g, double u ) {
     double h[ 4 ], d1[ 4 ], d2[ 4 ];
     hermiteBasis( t, h, d1, d2 );
     return hermiteAt( p, h );
+}
+
+// A contact station as a full point: position, unit tangent, and arc length
+// from the origin -- what its MATERIAL velocity needs, exactly as a
+// quadrature point's does (kappa and W are left zero: a station carries no
+// mass). Needs beltPoints' arc-length bookkeeping, not just beltPath's.
+template <class S>
+BeltPt<S> beltStationPt( const BeltDesc &d, const BeltGeo<S> &g, double u ) {
+    const int n = d.n;
+    int pi;
+    double t;
+    if ( u <= 0.0 )           { pi = g.lower0;     t = u + 1.0; }
+    else if ( u >= n - 1 )    { pi = g.lower0 + n; t = u - ( n - 1 ); }
+    else                      { int k = (int)u; pi = g.lower0 + 1 + k; t = u - k; }
+    const BeltPiece<S> &p = g.piece[ pi ];
+    BeltPt<S> q;
+    q.kappa = bc<S>( 0.0 );
+    q.W = bc<S>( 0.0 );
+    if ( p.kind == BP_STRAIGHT ) {
+        BV2<S> e = p.b - p.a;
+        q.x = p.a.x + e.x * t;
+        q.z = p.a.z + e.z * t;
+        q.tx = e.x / p.len;
+        q.tz = e.z / p.len;
+        q.ell = g.pieceL0[ pi ] + p.len * t;
+    } else {
+        double h[ 4 ], d1[ 4 ], d2[ 4 ];
+        hermiteBasis( t, h, d1, d2 );
+        BV2<S> X = hermiteAt( p, h ), X1 = hermiteAt( p, d1 );
+        S sp = bnorm( X1 );
+        q.x = X.x;
+        q.z = X.z;
+        q.tx = X1.x / sp;
+        q.tz = X1.z / sp;
+        q.ell = g.pieceL0[ pi ] + p.len * t;   // proportional, as in beltPoints
+    }
+    return q;
 }
 
 // The k that puts diff + 2*pi*k in (0, 2*pi).
