@@ -44,6 +44,34 @@ if errorlevel 1 (
     popd
     exit /b 1
 )
+
+rem Kane expression core (src\codegen\kexpr.h): simplifier, derivatives,
+rem substitution, and the emitted C itself -- kexpr_test writes a program of
+rem emitted temps with the expected values baked in, which is compiled and run.
+cl /nologo /EHsc /std:c++20 /Fekexpr_test.exe /Fo"%BUILD%\\" "%SRC%\codegen\kexpr_test.cpp"
+if errorlevel 1 (
+    echo Kane expression core test build failed.
+    popd
+    exit /b 1
+)
+"%BUILD%\kexpr_test.exe" "%BUILD%\kexpr_emit_check.c"
+if errorlevel 1 (
+    echo KANE EXPRESSION CORE CHECK FAILED.
+    popd
+    exit /b 1
+)
+cl /nologo /std:c17 /Fekexpr_emit_check.exe /Fo"%BUILD%\\" "%BUILD%\kexpr_emit_check.c"
+if errorlevel 1 (
+    echo Kane emitted-code check build failed.
+    popd
+    exit /b 1
+)
+"%BUILD%\kexpr_emit_check.exe"
+if errorlevel 1 (
+    echo KANE EMITTED-CODE CHECK FAILED.
+    popd
+    exit /b 1
+)
 popd
 
 for %%M in (%MODELS%) do (
