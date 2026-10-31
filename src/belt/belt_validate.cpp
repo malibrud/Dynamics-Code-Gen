@@ -77,7 +77,7 @@ int main( int argc, char **argv ) {
     double worst = 0.0, worstSta = 0.0;
     int worstAt = -1;
     static double q[ MODEL_MAX_Q ], qd[ MODEL_MAX_V ], tau[ MODEL_MAX_V ], act[ MODEL_MAX_ELEM ];
-    static double fext[ 6 * MODEL_MAX_BODIES + 3 * 4 * BELT_MAX_NODES * BELT_MAX_BELTS ];
+    static double fext[ 6 * MODEL_MAX_BODIES + 6 * 4 * BELT_MAX_NODES * BELT_MAX_BELTS ];
     static double qddGen[ MODEL_MAX_V ], qddRef[ MODEL_MAX_V ], tmp[ MODEL_MAX_V ];
     static double posGen[ 3 * 4 * BELT_MAX_NODES * BELT_MAX_BELTS ], velGen[ 3 * 4 * BELT_MAX_NODES * BELT_MAX_BELTS ];
 
@@ -101,7 +101,7 @@ int main( int argc, char **argv ) {
         for ( int k = 0 ; k < nv ; k++ ) { qd[ k ] = frand(); tau[ k ] = 10.0 * frand(); }
         for ( int k = 0 ; k < mdl.nact ; k++ ) act[ k ] = 100.0 * frand();
         for ( int k = 0 ; k < 6 * nb ; k++ ) fext[ k ] = 50.0 * frand();
-        for ( int k = 0 ; k < 3 * nsta ; k++ ) fext[ 6 * nb + k ] = 200.0 * frand();
+        for ( int k = 0 ; k < 6 * nsta ; k++ ) fext[ 6 * nb + k ] = 200.0 * frand();
 
         fwd_dyn_crba( q, qd, tau, fext, act, qddGen );
         fwd_dyn_belt_stations( q, qd, posGen, velGen );
@@ -123,7 +123,7 @@ int main( int argc, char **argv ) {
         for ( int b = 0 ; b < mdl.nbelt ; b++ ) {
             const BeltDesc &d = belts[ b ];
             static BeltRef ref;
-            beltReference( d, q, qd, &ref, fext + 6 * nb + 3 * sta0 );
+            beltReference( d, q, qd, &ref, fext + 6 * nb + 6 * sta0 );
             for ( int r = 0 ; r < ref.nloc ; r++ ) {
                 tmp[ ref.vi[ r ] ] += -ref.C[ r ] + ref.Qsta[ r ];
                 for ( int c = 0 ; c < ref.nloc ; c++ ) H[ ref.vi[ r ] * nv + ref.vi[ c ] ] += ref.M[ r ][ c ];

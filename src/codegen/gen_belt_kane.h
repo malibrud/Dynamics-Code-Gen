@@ -33,9 +33,24 @@
 // P(q) = L0, with the same Baumgarte terms as a loop joint.
 //
 // STATION FORCES come in through fext, after the bodies' slots: station s of
-// the generated model's global station list reads fext[ 6*nbod + 3*s + k ],
-// a WORLD-frame force on the belt material passing that station. A model with
-// a belt therefore always reads fext.
+// the generated model's global station list reads SIX doubles at
+// fext[ 6*nbod + 6*s ], two WORLD-frame forces mapped two different ways:
+//
+//   [0..2]  CONSERVATIVE -- a force derived from a potential in the station's
+//           position. Mapped through the partial velocities of the STATION,
+//           the Eulerian point, which moves with the shape but not with the
+//           flow. A contact potential over the belt's lower run is a function
+//           of its shape alone (the belt is uniform, so which material sits at
+//           a station changes nothing), and mapping its force through the
+//           MATERIAL's velocity would let it do work on the circulation that
+//           no potential pays for: on any stretch tilted against the terrain
+//           normal, the normal force has a component along the belt, and the
+//           unpowered vehicle drove itself.
+//   [3..5]  DISSIPATIVE -- dampers and friction, computed from the material's
+//           velocity and mapped through it, so their power is that velocity
+//           dotted with a force opposing it.
+//
+// A model with a belt therefore always reads fext.
 
 #include <map>
 #include <math.h>
@@ -88,8 +103,11 @@ struct KDir {
 //   v_rel = sum_j ( dX/dq_j - t dl/dq_j ) qd_j + t sdot,   sdot = -R thetadot
 //   w_rel = -( dphi/dt|xi + c kappa ),  c = sdot - sum_j dl/dq_j qd_j
 // (belt_ref.hpp derives both.)
+// mesh = true gives the partial velocities of the EULERIAN point instead --
+// the same without the flow along the tangent: dX/dq_k for a shape rate, zero
+// for the sprocket. What a conservative station force maps through.
 static void beltPartials( const BeltDesc &d, vector<KPartial> &dq, const BeltPt<Kx> &p,
-                          vector<KVec3> &vr, vector<Kx> &wr ) {
+                          vector<KVec3> &vr, vector<Kx> &wr, bool mesh = false ) {
     const int ns = d.nshape;
     const double R = d.end[ d.spr ].r;
     vr.assign( 7 + ns, KVec3() );
@@ -101,11 +119,11 @@ static void beltPartials( const BeltDesc &d, vector<KPartial> &dq, const BeltPt<
     vr[ 3 ] = KVec3( kc( 1.0 ), kc( 0.0 ), kc( 0.0 ) );
     vr[ 4 ] = KVec3( kc( 0.0 ), kc( 1.0 ), kc( 0.0 ) );
     vr[ 5 ] = KVec3( kc( 0.0 ), kc( 0.0 ), kc( 1.0 ) );
-    vr[ 6 ] = KVec3( -R * p.tx, kc( 0.0 ), -R * p.tz );
+    vr[ 6 ] = mesh ? KVec3() : KVec3( -R * p.tx, kc( 0.0 ), -R * p.tz );
     wr[ 1 ] = kc( 1.0 );
     wr[ 6 ] = R * p.kappa;
     for ( int j = 0 ; j < ns ; j++ ) {
-        Kx lj = dq[ j ]( p.ell );
+        Kx lj = mesh ? kc( 0.0 ) : dq[ j ]( p.ell );
         vr[ 7 + j ] = KVec3( dq[ j ]( p.x ) - p.tx * lj, kc( 0.0 ), dq[ j ]( p.z ) - p.tz * lj );
         Kx phij = p.tx * dq[ j ]( p.tz ) - p.tz * dq[ j ]( p.tx );
         wr[ 7 + j ] = lj * p.kappa - phij;
@@ -274,17 +292,20 @@ void gen_belt_kane( FILE *f, System *sys, const vector<BeltDesc> &belts, int nbo
         for ( int i = 0 ; i < 3 ; i++ ) { C[ i ] = C[ i ] - Nh[ i ]; C[ 3 + i ] = C[ 3 + i ] - Fh[ i ]; }
         for ( int j = 0 ; j < ns ; j++ ) C[ 7 + j ] = C[ 7 + j ] + dq[ j ]( V );
 
-        // Station forces: a world-frame force f on the material at a station
-        // is the generalized force v_r . (R^T f).
+        // Station forces: a world-frame force f is the generalized force
+        // v_r . (R^T f), with v_r the station's partial velocities for the
+        // conservative slot and the material's for the dissipative one.
         for ( int s = 0 ; s < d.nsta ; s++ ) {
             BeltPt<Kx> p = beltStationPt( d, g, d.sta[ s ] );
-            beltPartials( d, dq, p, vr, wr );
-            int slot = 6 * nbod + 3 * ( sta0 + s );
-            Kx fw[ 3 ], fb[ 3 ];
-            for ( int k = 0 ; k < 3 ; k++ ) fw[ k ] = ksym( format( "fext[ {} ]", slot + k ) );
-            for ( int i = 0 ; i < 3 ; i++ ) fb[ i ] = Rq[ 0 ][ i ] * fw[ 0 ] + Rq[ 1 ][ i ] * fw[ 1 ] + Rq[ 2 ][ i ] * fw[ 2 ];
-            KVec3 fbv( fb[ 0 ], fb[ 1 ], fb[ 2 ] );
-            for ( int r = 0 ; r < nloc ; r++ ) C[ r ] = C[ r ] - kdot( vr[ r ], fbv );
+            for ( int half = 0 ; half < 2 ; half++ ) {
+                beltPartials( d, dq, p, vr, wr, half == 0 );
+                int slot = 6 * nbod + 6 * ( sta0 + s ) + 3 * half;
+                Kx fw[ 3 ], fb[ 3 ];
+                for ( int k = 0 ; k < 3 ; k++ ) fw[ k ] = ksym( format( "fext[ {} ]", slot + k ) );
+                for ( int i = 0 ; i < 3 ; i++ ) fb[ i ] = Rq[ 0 ][ i ] * fw[ 0 ] + Rq[ 1 ][ i ] * fw[ 1 ] + Rq[ 2 ][ i ] * fw[ 2 ];
+                KVec3 fbv( fb[ 0 ], fb[ 1 ], fb[ 2 ] );
+                for ( int r = 0 ; r < nloc ; r++ ) C[ r ] = C[ r ] - kdot( vr[ r ], fbv );
+            }
         }
         sta0 += d.nsta;
 
@@ -333,8 +354,10 @@ void gen_belt_stations( FILE *f, const vector<BeltDesc> &belts ) {
     for ( auto &d : belts ) nsta += d.nsta;
     prln( "" );
     prln( "// ALE belt contact stations: the world position and world velocity of the" );
-    prln( "// belt material at each one, 3 doubles each. A force on station s goes in" );
-    prln( "// fwd_dyn_crba's fext[ 6*nbod + 3*s .. +2 ], in world coordinates." );
+    prln( "// belt material at each one, 3 doubles each. Forces on station s go in" );
+    prln( "// fwd_dyn_crba's fext[ 6*nbod + 6*s .. +5 ], in world coordinates: a" );
+    prln( "// conservative force (mapped through the station) then a dissipative one" );
+    prln( "// (through the material) -- see src/codegen/gen_belt_kane.h." );
     prln( "const int fwd_dyn_belt_nsta = %d;", nsta );
     prln( "void fwd_dyn_belt_stations( double *q, double *qd, double *pos, double *vel ) {" );
     prln_indent_level++;

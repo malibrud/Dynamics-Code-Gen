@@ -211,6 +211,7 @@ static void groundContactDefaults( const Model *mdl, GroundContactParams *p ) {
     // desirable: it kills shoe chatter.
     double mTotal = 0;
     for ( int i = 0 ; i < mdl->nbod ; i++ ) mTotal += mdl->body[ i ].mass;
+    for ( int b = 0 ; b < mdl->nbelt ; b++ ) mTotal += mdl->belt[ b ].mass;   // ALE belts are no body
     int n = groundLoadedEstimate( mdl );
     p->mEff = n > 0 ? mTotal / n : mTotal;
 
@@ -223,6 +224,11 @@ static void groundContactDefaults( const Model *mdl, GroundContactParams *p ) {
     for ( int t = 0 ; t < mdl->ntrack ; t++ ) {
         if ( !mdl->track[t].hasPad ) continue;
         double m = mdl->track[t].mass / 4.0;
+        if ( mIm == 0 || m < mIm ) mIm = m;
+    }
+    for ( int b = 0 ; b < mdl->nbelt ; b++ ) {      // an ALE belt: a shoe's worth of belt
+        if ( !mdl->belt[b].hasPad ) continue;
+        double m = mdl->belt[b].d.rho * mdl->belt[b].pitch / 4.0;
         if ( mIm == 0 || m < mIm ) mIm = m;
     }
     p->mImpulse = mIm > 0 ? mIm : p->mEff;
@@ -682,6 +688,7 @@ static double groundContactStabilityStep( const Model *mdl, const GroundContactP
 
     double mTotal = 0, gMag = 0;
     for ( int i = 0 ; i < mdl->nbod ; i++ ) mTotal += mdl->body[ i ].mass;
+    for ( int b = 0 ; b < mdl->nbelt ; b++ ) mTotal += mdl->belt[ b ].mass;   // ALE belts are no body
     for ( int k = 0 ; k < 3 ; k++ ) gMag += mdl->gravity[k] * mdl->gravity[k];
     gMag = sqrt( gMag );
 

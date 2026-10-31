@@ -111,8 +111,10 @@ static void beltQuatToR( const double *Q, double R[ 3 ][ 3 ] ) {
 // local speeds u. The velocity is linear in u, so with u = e_r it is the
 // station's partial velocity v_r -- what maps a force on the station into
 // generalized forces.
+// mesh = true: the EULERIAN station's velocity instead, without the flow
+// along the tangent -- what a conservative station force maps through.
 static void beltStationKin( const BeltDesc &d, const double *qs, const double *u, double staU,
-                            double r[ 3 ], double v[ 3 ] ) {
+                            double r[ 3 ], double v[ 3 ], bool mesh = false ) {
     typedef Dual<double> D;
     D qsd[ BELT_MAX_SHAPE ];
     for ( int i = 0 ; i < d.nshape ; i++ ) qsd[ i ] = D( qs[ i ], u[ 7 + i ] );
@@ -120,7 +122,7 @@ static void beltStationKin( const BeltDesc &d, const double *qs, const double *u
     beltPoints( d, qsd, &g );
     BeltPt<D> p = beltStationPt( d, g, staU );
     const double sdot = -d.end[ d.spr ].r * u[ 6 ];
-    double c = sdot - p.ell.d;
+    double c = mesh ? 0.0 : sdot - p.ell.d;
     r[ 0 ] = p.x.v;  r[ 1 ] = d.y;  r[ 2 ] = p.z.v;
     v[ 0 ] = u[ 3 ] + ( u[ 1 ] * r[ 2 ] - u[ 2 ] * r[ 1 ] ) + p.x.d + p.tx.v * c;
     v[ 1 ] = u[ 4 ] + ( u[ 2 ] * r[ 0 ] - u[ 0 ] * r[ 2 ] );
@@ -163,8 +165,10 @@ static void beltMass( const BeltDesc &d, const B *qs, B M[ BELT_MAX_LOC ][ BELT_
 }
 
 // Everything the generated belt code computes, from the full model state.
-// fsta (may be NULL) holds a WORLD-frame force on each station's material,
-// 3 per station -- the trailing fext slots of the generated function.
+// fsta (may be NULL) holds two WORLD-frame forces per station, 6 doubles --
+// the trailing fext slots of the generated function: a conservative force
+// mapped through the station, then a dissipative one through the material
+// (see gen_belt_kane.h for why they differ).
 static void beltReference( const BeltDesc &d, const double *q, const double *qd, BeltRef *o,
                            const double *fsta = nullptr ) {
     const int n = beltNloc( d ), ns = d.nshape;
@@ -271,14 +275,17 @@ static void beltReference( const BeltDesc &d, const double *q, const double *qd,
             o->staVel[ s ][ i ] = R[ i ][ 0 ] * v[ 0 ] + R[ i ][ 1 ] * v[ 1 ] + R[ i ][ 2 ] * v[ 2 ];
         }
         if ( !fsta ) continue;
-        double fb[ 3 ];
-        for ( int i = 0 ; i < 3 ; i++ ) fb[ i ] = R[ 0 ][ i ] * fsta[ 3 * s ] + R[ 1 ][ i ] * fsta[ 3 * s + 1 ] + R[ 2 ][ i ] * fsta[ 3 * s + 2 ];
-        double e[ BELT_MAX_LOC ] = { 0 };
-        for ( int k = 0 ; k < n ; k++ ) {
-            e[ k ] = 1.0;
-            beltStationKin( d, qs, e, d.sta[ s ], r, v );
-            e[ k ] = 0.0;
-            o->Qsta[ k ] += v[ 0 ] * fb[ 0 ] + v[ 1 ] * fb[ 1 ] + v[ 2 ] * fb[ 2 ];
+        for ( int half = 0 ; half < 2 ; half++ ) {
+            const double *fw = fsta + 6 * s + 3 * half;
+            double fb[ 3 ];
+            for ( int i = 0 ; i < 3 ; i++ ) fb[ i ] = R[ 0 ][ i ] * fw[ 0 ] + R[ 1 ][ i ] * fw[ 1 ] + R[ 2 ][ i ] * fw[ 2 ];
+            double e[ BELT_MAX_LOC ] = { 0 };
+            for ( int k = 0 ; k < n ; k++ ) {
+                e[ k ] = 1.0;
+                beltStationKin( d, qs, e, d.sta[ s ], r, v, half == 0 );
+                e[ k ] = 0.0;
+                o->Qsta[ k ] += v[ 0 ] * fb[ 0 ] + v[ 1 ] * fb[ 1 ] + v[ 2 ] * fb[ 2 ];
+            }
         }
     }
 }

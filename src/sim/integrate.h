@@ -152,6 +152,11 @@ static void simIntegrateQ( const Model *mdl, const double *q, const double *qd,
         out[5] = r1 + rd[1]*dt;
         out[6] = r2 + rd[2]*dt;
     }
+
+    // ALE belt node deflections: plain coordinates after every body's, in the
+    // same order in q and qd (src/model/model.h). None without a belt.
+    for ( int k = 0 ; k < mdl->nq - mdl->nqTree ; k++ )
+        qOut[ mdl->nqTree + k ] = q[ mdl->nqTree + k ] + qd[ mdl->nvTree + k ] * dt;
 }
 
 // The two halves of a step, exposed separately because a symmetric (Verlet)

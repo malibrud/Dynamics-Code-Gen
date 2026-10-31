@@ -1686,6 +1686,92 @@ run, so only the handover width changes, from the old fade's fixed 38 mm to the
 patch's 52 mm at the static deflection. Where the band wraps the end road wheels
 on flat ground, the overlap now follows the geometry rather than a fade width.
 
+## ALE belts (Kane's method)
+
+`track ... ale <nodes>` replaces a band's shoes with a **planar ALE belt**: a
+closed, inextensible band in the hull's x-z plane whose shape is the taut path
+around the two end rollers, except along the lower run, which passes through
+`<nodes>` Eulerian nodes at fixed hull-x stations, each with a z-deflection
+coordinate. Belt material flows through the nodes at the sprocket's surface
+speed (no slip), so a handful of nodes stand in for 63 shoes: `m113_ale` is
+27 bodies, nv 54 (32 tree + 22 node) and two constraint rows, against
+`m113`'s 153 bodies, nv 168. The tension is the inextensibility row's
+multiplier, solved by the same method-2 path as a loop joint, and the idler
+tensioner is the belt's compliance. `track_min_ale` puts its idler on a
+tensioned carrier for that reason: with both pulleys fixed to the hull the
+length is stationary at the taut pose and the row is identically zero.
+
+**Why Kane's method here and not for the tree.** With joint rates as speeds,
+Kane's mass matrix *is* the CRBA's `H`, with the same branch sparsity, so for a
+rigid tree it buys nothing that `src/codegen` does not already do. A belt is
+not a rigid tree: its speeds include a material flow, and its mass moves
+through a moving mesh. `src/codegen/gen_belt_kane.h` writes every belt
+velocity as a linear form in the speeds, so its partial velocities are the
+coefficients, and builds the belt's mass matrix from them. The bias is *not*
+the per-point Kane sum, though: the quadrature points are Eulerian, so that sum
+only approximates the discrete belt and would leave an energy drift no step
+removes. It is the exact Euler-Poincare-Lagrange bias of the quadrature
+kinetic energy -- derived in `src/belt/belt_ref.hpp`.
+
+**Pieces.**
+
+- `src/codegen/kexpr.h` -- a hash-consed expression DAG with symbolic
+  derivatives, substitution, and emission as C temps (shared subexpressions
+  once). `kexpr_test` compiles and runs the C it emits.
+- `src/belt/belt_geom.hpp` -- the belt geometry, written once and instantiated
+  as `double`, as nested dual numbers (the reference's exact derivatives) and
+  as `Kx` (the generator), so reference and generated code integrate the same
+  discrete belt.
+- `src/belt/belt_ref.hpp` / `belt_test.cpp` -- the numeric reference. Its own
+  equations, integrated with RK4, conserve energy (hull held, gravity) and
+  energy plus world linear and angular momentum (hull free), all converging at
+  fourth order.
+- `src/belt/belt_validate.cpp` -- the generated dynamics against the dense
+  tree plus each belt's reference: `track_min_ale` 5.7e-14, `m113_ale` 3.2e-15
+  over 200 random states, station kinematics to 1e-15.
+- `gen_solve_qdd.h` -- the `H` solve's parent array is now the elimination
+  tree of the tree + belt pattern, with explicit zeros where fill lands; for a
+  pure tree it reproduces the old array exactly (asserted), and every tree
+  model's generated code is byte-identical.
+- `src/contact/belt_contact.h` -- ground and road-wheel contact at fixed
+  stations along the lower run, and `src/sim/belt_sim.c`, the harness.
+
+**Contact forces come in two slots per station.** A contact potential over the
+lower run depends on the belt's shape, not on which material is at a station,
+so its force maps through the Eulerian station's partial velocities; dampers
+and friction act on the material and map through its. The first version mapped
+everything through the material, and on any stretch tilted against the
+terrain normal the normal force did work on the circulation that no potential
+paid for -- the unpowered `track_min_ale` accelerated forward at 0.02 m/s^2.
+`belt_sim`'s gate now requires the unpowered hull to stay put.
+
+**Results** (same machine, `/O2`):
+
+| | m113 (shoes) | m113_ale |
+| --- | ---: | ---: |
+| `fwd_dyn_crba` | 158 us | 109 us |
+| full step on flat ground | ~175 us at dt 1.87e-4 | 131 us at dt 1.87e-4 (1.43x real time) |
+| half-round, 1500 N.m, 8 s | crosses, +16.0 m, rises 0.29 m | crosses, +20.7 m, rises 0.38 m |
+| 0.3 m step, 1500 N.m | climbs, +4.92 m | **stalls** on the lip; climbs at 3000 N.m |
+
+Flat settle carries the weight to 0.12% (`track_min_ale` 0.00%).
+
+**Open, and why.**
+
+- **Not yet the speedup it should be.** Arc length couples every quadrature
+  point to every upstream shape coordinate, so the belt's mass matrix and bias
+  are dense in the shape coordinates at every point: ~89k temps per m113 belt,
+  more than a default 1 MB stack holds (build.bat links with `/STACK`). The
+  levers not yet pulled are assembling by piece moments instead of per point,
+  fewer Gauss points on the Hermite spans, and one function per belt. The
+  step is set by the road-wheel face stiffness against a shoe's worth of belt,
+  `2*pi*sqrt(rho*pitch/kn)/90` -- the same 1.87e-4 the shoe band gets.
+- **The step needs twice the torque.** Stations cover the lower run only, so
+  the belt wrapped round the sprocket, which meets a step face first, has no
+  contact; the shoe band's wrap shoes do.
+- **The settled ride height differs** from the design pose by ~5 cm (hull up,
+  nodes down); not yet compared against the shoe band's settled pose.
+
 ## Force elements and points of interest
 
 Built around two principles the project already followed: **declare what you

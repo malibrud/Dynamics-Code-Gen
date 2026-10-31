@@ -441,6 +441,8 @@ typedef struct {
     double padZ, padWid;     // ground face: offset from the pin line (outward
                              // is -z, as for a shoe) and width across y
     double thickness;        // pad face to inner running face (road wheels)
+    double pitch;            // the shoe pitch the per-length data was quoted over
+    double mass;             // the whole belt: rho times the taut length
     int    nwheel;           // non-end rollers: contact only, never the path
     int    wheel[ MODEL_MAX_ROLLERS ];
     double wheelR[ MODEL_MAX_ROLLERS ];
@@ -1218,6 +1220,11 @@ static int modelAleBelt( Model *m, const ModelTrack *tr, ModelBelt *mb, const ch
         int nseg = 0;
         double P = trkBuildBelt( cen, rad, tr->nroller, seg, (int)( sizeof seg / sizeof seg[0] ), &nseg );
         double xL = cen[ endR[ 0 ] ].x, xR = cen[ endR[ 1 ] ].x;
+        // Ground bookkeeping in the shoe band's own units -- four corner-
+        // equivalents per pitch of belt -- so the ground engine's damping
+        // derivation (groundContactDefaults) sees the same vehicle either way.
+        if ( tr->hasPad ) m->ground.npoint += 4 * (int)( P / tr->pitch + 0.5 );
+        mb->mass = d->rho * P;
         const int NS = 20000;
         for ( int k = 0 ; k < n ; k++ ) {
             double x = xL + ( k + 1 ) * ( xR - xL ) / ( n + 1 );
@@ -1257,6 +1264,8 @@ static int modelAleBelt( Model *m, const ModelTrack *tr, ModelBelt *mb, const ch
     mb->padZ = tr->padZ;
     mb->padWid = tr->padWid;
     mb->thickness = tr->thickness;
+    mb->pitch = tr->pitch;
+    if ( tr->hasPad ) m->ground.nsample += d->nsta;
     return 0;
 }
 
