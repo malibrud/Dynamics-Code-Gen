@@ -1,0 +1,99 @@
+# track_min's geometry with a planar ALE BELT in place of its 16 shoes.
+#
+# One band, one road wheel, the two end pulleys, a floating hull. Same round
+# numbers as track_min, so the design pose is again the equilibrium pose to
+# within the static deflection:
+#
+#   end pulleys   z 0.30, radius 0.25   ->  lower run of the belt at z 0.05
+#   road wheel    z 0.20, radius 0.15   ->  bottom at z 0.05, ON the run
+#   pad face      0.05 below the run    ->  z 0.00 world, the ground plane
+#
+# ONE DIFFERENCE, and it is forced: the idler rides a fore/aft CARRIER on a
+# preloaded tensioner. An inextensible belt around two pulleys fixed to the
+# hull has a length that is stationary at the taut pose -- the straight lower
+# run is the shortest path, so moving any node changes the length only to
+# second order -- and the length constraint's row would be identically zero
+# there. The carrier gives that row a first-order entry, exactly as m113's
+# sliding idler does, and the tensioner spring is the belt's compliance.
+#
+# Belt mass per length is track_min's shoe 8.0 kg over its 0.223175 link.
+
+gravity 0 0 -9.81
+stab 0.05
+
+body                     # 0: hull, free-flying
+parent -1
+joint floating
+tree 0 0 0
+mass 2000
+cg 0 0 0.35
+inertia 400 900 1000 0 0 0
+fext 1
+
+body                     # 1: drive sprocket (rear end pulley)
+parent 0
+joint revolute y
+tree -0.5 0 0.30
+mass 60
+cg 0 0 0
+inertia 2 4 2 0 0 0
+
+body                     # 2: idler carrier, slides fore/aft on the hull
+parent 0
+joint prismatic x
+tree 0.5 0 0.30
+mass 10
+cg 0 0 0
+inertia 0.04 0.04 0.04 0 0 0
+
+body                     # 3: idler (front end pulley), on the carrier
+parent 2
+joint revolute y
+tree 0 0 0
+mass 60
+cg 0 0 0
+inertia 2 4 2 0 0 0
+
+body                     # 4: road wheel, rigidly mounted as in track_min
+parent 0
+joint revolute y
+tree 0 0 0.20
+mass 50
+cg 0 0 0
+inertia 2 3 2 0 0 0
+fext 1                   # wheel-belt contact reaction
+
+# Tensioner: hull anchor inboard of the carrier, so the compressed spring
+# pushes the idler forward and tensions the belt. l0 = 0.30 + 2e4/1e6 puts a
+# 2e4 N preload on it at the design pose -- 1e4 N in each run, m113's level.
+poi tens_hull     0 0.2 0 0.30
+poi tens_carrier  2 0 0 0
+tsda tens
+from tens_hull
+to tens_carrier
+k 1e6
+c 1e4
+l0 0.32
+
+track band
+root 0
+plane xz
+pitch 0.223175                      # belt mass per length = mass / pitch
+mass 8.0
+cg 0 0 0
+inertia 0.02 0.05 0.05 0 0 0        # Iyy / pitch: rotary inertia per length
+roller 1 0.25 end drive             # the no-slip sprocket
+roller 3 0.25 end                   # idler, on the carrier
+roller 4 0.15                       # road wheel: belt contact only
+pad -0.05 0.18 0.30
+thickness 0.05
+kn 3.5e6
+kt 1.0e6
+mu 0.8
+ale 5                               # lower-run nodes, 1/6 m apart
+stations 24
+
+ground
+plane 0 0 1 0.0
+kn 2.5e5
+mu 0.8

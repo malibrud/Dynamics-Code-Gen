@@ -1,5 +1,15 @@
 // Checks for the ALE belt geometry and its numeric reference dynamics
-// (belt_geom.hpp, belt_ref.hpp), on a hand-built track_min-like belt:
+// (belt_geom.hpp, belt_ref.hpp).
+//
+//     belt_test.exe [model.mech ...]
+//
+// Each model named is loaded and every 'ale' belt in it checked: design length
+// against the taut belt around all its rollers, and the coordinate layout.
+// A model whose file name contains "track_min_ale" must also reproduce the
+// hand-built belt below -- same length, same M at the same state -- which pins
+// the loader's chains, slots and indices to a description written by hand.
+//
+// The rest runs on a hand-built track_min-like belt:
 // 0.25 m end rollers 1.0 m apart at z 0.30, the drive on end[0], the idler
 // on a fore/aft carrier (a prismatic shape slot), five lower-run nodes.
 //
@@ -24,6 +34,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <random>
+#include "../model/model.h"
 #include "belt_ref.hpp"
 
 static int failures = 0;
@@ -377,7 +388,86 @@ static void testDynamics() {
     }
 }
 
-int main() {
+// Every ale belt in a loaded model.
+static void testModel( const char *path ) {
+    static Model m;
+    char err[ 256 ];
+    if ( modelLoad( path, &m, err, sizeof err ) ) {
+        printf( "FAIL %s\n", err );
+        failures++;
+        return;
+    }
+    CHECK( m.nbelt > 0, "%s: no ale belt", path );
+    int nodes = 0;
+    for ( int b = 0 ; b < m.nbelt ; b++ ) nodes += m.belt[ b ].d.n;
+    CHECK( m.nq == m.nqTree + nodes && m.nv == m.nvTree + nodes, "%s: node coordinates not appended after the tree", path );
+    for ( int b = 0 ; b < m.nbelt ; b++ ) {
+        BeltDesc d = m.belt[ b ].d;
+        beltFinish( &d );
+
+        // The taut belt around every roller, from the loader's own path builder.
+        TrkV2 cen[ MODEL_MAX_ROLLERS ];
+        double rad[ MODEL_MAX_ROLLERS ];
+        int nr = 0;
+        for ( int e = 0 ; e < 2 ; e++ ) {
+            double pp[ 3 ];
+            trkBodyPosInRoot( &m, d.end[ e ].body, d.root, pp );
+            cen[ nr ].x = pp[ 0 ]; cen[ nr ].z = pp[ 2 ]; rad[ nr ] = d.end[ e ].r; nr++;
+        }
+        for ( int w = 0 ; w < m.belt[ b ].nwheel ; w++ ) {
+            double pp[ 3 ];
+            trkBodyPosInRoot( &m, m.belt[ b ].wheel[ w ], d.root, pp );
+            cen[ nr ].x = pp[ 0 ]; cen[ nr ].z = pp[ 2 ]; rad[ nr ] = m.belt[ b ].wheelR[ w ]; nr++;
+        }
+        TrkSeg seg[ 2 * MODEL_MAX_ROLLERS + 2 ];
+        int nseg;
+        double taut = trkBuildBelt( cen, rad, nr, seg, (int)( sizeof seg / sizeof seg[ 0 ] ), &nseg );
+        double rel = ( d.L0 - taut ) / taut;
+        printf( "belt: %s '%s': %d nodes, %d shape slots, %d stations, drive end[%d], y %.4f; "
+                "design length %.6f vs taut belt %.6f (%+.2e)\n",
+                path, d.name, d.n, d.nshape, d.nsta, d.spr, d.y, d.L0, taut, rel );
+        // The nodes sit ON the taut lower run, so the only gap is the Hermite
+        // curve standing in for each road wheel's short wrap arc.
+        CHECK( fabs( rel ) < 2e-3, "%s '%s': design length %.3e off the taut belt", path, d.name, rel );
+
+        if ( strstr( path, "track_min_ale" ) ) {
+            BeltDesc h = makeDesc( true );
+            CHECK( fabs( d.L0 - h.L0 ) < 1e-12, "loaded vs hand-built length %.15f vs %.15f", d.L0, h.L0 );
+            // Same state through each description's own indices.
+            double q[ MODEL_MAX_Q ] = { 0 }, qd[ MODEL_MAX_V ] = { 0 };
+            double qh[ 8 + BELT_MAX_SHAPE ] = { 0 }, qdh[ 7 + BELT_MAX_SHAPE ] = { 0 };
+            q[ d.rootQi ] = qh[ 0 ] = 1.0;
+            std::mt19937_64 rng( 11 );
+            std::uniform_real_distribution<double> U( -1.0, 1.0 );
+            for ( int i = 0 ; i < 6 ; i++ ) qd[ d.rootVi + i ] = qdh[ i ] = U( rng );
+            qd[ d.sprVi ] = qdh[ 6 ] = U( rng );
+            for ( int j = 0 ; j < d.nshape ; j++ ) {
+                q[ d.shapeQi[ j ] ] = qh[ 8 + j ] = 0.02 * U( rng );
+                qd[ d.shapeVi[ j ] ] = qdh[ 7 + j ] = U( rng );
+            }
+            BeltRef rl, rh;
+            beltReference( d, q, qd, &rl );
+            beltReference( h, qh, qdh, &rh );
+            // Relative to the largest entry: the loader finds zbar by sampling
+            // the taut path, so the two agree to roundoff, not bit for bit.
+            double worst = 0.0, scale = 1e-300;
+            for ( int i = 0 ; i < rl.nloc ; i++ ) {
+                worst = fmax( worst, fabs( rl.C[ i ] - rh.C[ i ] ) );
+                scale = fmax( scale, fabs( rh.C[ i ] ) );
+                for ( int k = 0 ; k < rl.nloc ; k++ ) {
+                    worst = fmax( worst, fabs( rl.M[ i ][ k ] - rh.M[ i ][ k ] ) );
+                    scale = fmax( scale, fabs( rh.M[ i ][ k ] ) );
+                }
+            }
+            worst /= scale;
+            CHECK( worst < 1e-13, "loaded vs hand-built M, C differ by %.3e relative", worst );
+            printf( "belt: %s matches the hand-built belt (M and C to %.1e relative)\n", path, worst );
+        }
+    }
+}
+
+int main( int argc, char **argv ) {
+    for ( int a = 1 ; a < argc ; a++ ) testModel( argv[ a ] );
     BeltDesc d = makeDesc( true );
     testGeometry( d );
     testMassAndConstraint( d );

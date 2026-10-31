@@ -201,6 +201,25 @@
 //                                 WHEELS roll on. Required if the band carries
 //                                 any non-'end' roller
 //     kn/kt/mu <v>                roller contact material
+//     ale <nodes>                 a planar ALE BELT instead of shoes (see
+//                                 src/model/belt_desc.h and src/belt/): no shoe
+//                                 bodies and no closure loop, but <nodes>
+//                                 (2..BELT_MAX_NODES) lower-run nodes, each a
+//                                 z-deflection coordinate appended after every
+//                                 body's coordinates. 'shoes' is ignored;
+//                                 'pitch', 'mass' and 'inertia' give the belt's
+//                                 mass (mass/pitch) and rotary inertia
+//                                 (Iyy/pitch) per length. Exactly one 'end'
+//                                 roller must be 'drive': the no-slip sprocket,
+//                                 a revolute-y body directly on the root. The
+//                                 other end may ride a chain (a sliding idler
+//                                 carrier), which then moves the wrap. The root
+//                                 must be a floating body on the base. The
+//                                 block becomes m->belt[], never m->track[], so
+//                                 nothing that walks the shoe bands sees it
+//     stations <n>                ale only: contact stations along the lower
+//                                 run, evenly in node-span parameter from end
+//                                 to end (default 4 per span)
 //
 // Which surface a roller touches is NOT the same for all of them, and the
 // 'end' flag is what decides it:
@@ -281,6 +300,8 @@
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
+
+#include "belt_desc.h"
 
 // Bumped from 32 so a generated track band (tens of shoes per side, two sides)
 // fits. A ModelBody is small and Model is heap/stack-friendly at this size.
@@ -400,10 +421,34 @@ typedef struct {
     // idler -- so the shoe is modelled as a plate and its two surfaces are
     // declared together rather than independently: runZ = padZ + thickness.
     double thickness;
+    // 'ale <nodes>' / 'stations <n>': an ALE belt instead of shoes (moved to
+    // m->belt[] during expansion).
+    int ale;
+    int aleNodes;
+    int aleStations;
     // filled during expansion:
     int shoe0;               // body index of the floating anchor shoe
     double linkLen;          // actual shoe length used = perimeter / N
 } ModelTrack;
+
+// An ALE belt: the geometry and mass the generator and the belt reference
+// need (BeltDesc), plus the contact data its force engine needs. Built from a
+// 'track ... ale' block; see the grammar above.
+typedef struct {
+    BeltDesc d;
+    double kn, kt, mu;       // wheel-belt contact material, from the track block
+    int    hasPad;
+    double padZ, padWid;     // ground face: offset from the pin line (outward
+                             // is -z, as for a shoe) and width across y
+    double thickness;        // pad face to inner running face (road wheels)
+    int    nwheel;           // non-end rollers: contact only, never the path
+    int    wheel[ MODEL_MAX_ROLLERS ];
+    double wheelR[ MODEL_MAX_ROLLERS ];
+    // Scratch between expansion and layout: the body whose joint each shape
+    // slot is (-1 for a node deflection), and the sprocket body.
+    int    slotBody[ BELT_MAX_SHAPE ];
+    int    sprBody;
+} ModelBelt;
 
 // Terrain: a solid whose surface the contact law sees only through its SIGNED
 // DISTANCE d(p) (> 0 in the air) and the gradient of that, the unit outward
@@ -511,6 +556,12 @@ typedef struct {
     int obsLen;              // fwd_dyn_observe_len = 6*npoi + 2*nelem
     int ntrack;
     ModelTrack track[ MODEL_MAX_TRACKS ];
+    // ALE belts. Their node coordinates come after every body's: q slots
+    // nqTree .. nq-1 and v slots nvTree .. nv-1 are belt nodes, each one a
+    // plain coordinate with qd = dq/dt. Without belts nqTree == nq.
+    int nbelt;
+    ModelBelt belt[ BELT_MAX_BELTS ];
+    int nqTree, nvTree;
     ModelGround ground;
     double q0[ MODEL_MAX_Q ]; // design-pose coordinates: 0 / quaternion-identity
                               // for hand-written bodies, the curved band pose for
@@ -1027,6 +1078,188 @@ static int modelLoadGround( const char *path, ModelGround *g, char *err, size_t 
 
 // Loads a mechanism file. Returns 0 on success; on failure returns nonzero
 // and writes a message (with file/line context) into err.
+// Turns a 'track ... ale' block into an ALE belt (belt_desc.h). Everything
+// here is at the design pose, where every tree joint is at q = 0; the
+// indices into q/qd are filled after coordinate layout (see modelLoad), and
+// the branch choices and design length by beltFinish() in the C++ consumers.
+static int modelAleBelt( Model *m, const ModelTrack *tr, ModelBelt *mb, const char *path, char *err, size_t errSize ) {
+    memset( mb, 0, sizeof *mb );
+    BeltDesc *d = &mb->d;
+    snprintf( d->name, sizeof d->name, "%s", tr->name );
+
+    if ( tr->root < 0 || tr->root >= m->nbod || m->body[ tr->root ].jtype != JOINT_FLOATING
+      || m->body[ tr->root ].parent != -1 ) {
+        snprintf( err, errSize, "%s: track '%s': an ale belt's root must be a floating body on the base", path, tr->name );
+        return 1;
+    }
+    if ( tr->aleNodes < 2 || tr->aleNodes > BELT_MAX_NODES ) {
+        snprintf( err, errSize, "%s: track '%s': ale needs 2..%d nodes (got %d)", path, tr->name, BELT_MAX_NODES, tr->aleNodes );
+        return 1;
+    }
+    if ( tr->mass <= 0 || tr->pitch <= 0 ) {
+        snprintf( err, errSize, "%s: track '%s': an ale belt needs positive 'mass' and 'pitch' (its mass per length)", path, tr->name );
+        return 1;
+    }
+    d->root = tr->root;
+    d->rho  = tr->mass / tr->pitch;
+    d->jrho = tr->inertia[ 1 ] / tr->pitch;
+    for ( int k = 0 ; k < 3 ; k++ ) d->g[ k ] = m->gravity[ k ];
+
+    // Rollers: two path-defining ends, one of them the drive; the rest are
+    // road wheels, which only ever touch the belt through contact.
+    int endR[ 2 ], nend = 0, drive = -1;
+    TrkV2 cen[ MODEL_MAX_ROLLERS ];
+    double rad[ MODEL_MAX_ROLLERS ], ys[ MODEL_MAX_ROLLERS ];
+    for ( int r = 0 ; r < tr->nroller ; r++ ) {
+        const ModelTrackRoller *rr = &tr->roller[ r ];
+        double pp[ 3 ];
+        if ( rr->body < 0 || rr->body >= m->nbod || rr->radius <= 0 ) {
+            snprintf( err, errSize, "%s: track '%s': roller %d needs a declared body and a positive radius", path, tr->name, r );
+            return 1;
+        }
+        if ( trkBodyPosInRoot( m, rr->body, tr->root, pp ) ) {
+            snprintf( err, errSize, "%s: track '%s': roller body %d is not rigidly located in the root frame", path, tr->name, rr->body );
+            return 1;
+        }
+        cen[ r ].x = pp[ 0 ];
+        cen[ r ].z = pp[ 2 ];
+        ys[ r ] = pp[ 1 ];
+        rad[ r ] = rr->radius;
+        if ( rr->isEnd ) {
+            if ( nend < 2 ) endR[ nend ] = r;
+            nend++;
+            if ( rr->isDrive ) drive = r;
+        } else {
+            mb->wheel[ mb->nwheel ] = rr->body;
+            mb->wheelR[ mb->nwheel ] = rr->radius;
+            mb->nwheel++;
+        }
+    }
+    if ( nend != 2 || drive < 0 ) {
+        snprintf( err, errSize, "%s: track '%s': an ale belt needs exactly 2 'end' rollers, one of them 'drive'", path, tr->name );
+        return 1;
+    }
+    if ( cen[ endR[ 1 ] ].x < cen[ endR[ 0 ] ].x ) { int t = endR[ 0 ]; endR[ 0 ] = endR[ 1 ]; endR[ 1 ] = t; }
+    if ( fabs( ys[ endR[ 0 ] ] - ys[ endR[ 1 ] ] ) > 1e-9 ) {
+        snprintf( err, errSize, "%s: track '%s': the two end rollers are not in one x-z plane (y %g vs %g)",
+                  path, tr->name, ys[ endR[ 0 ] ], ys[ endR[ 1 ] ] );
+        return 1;
+    }
+    d->spr = drive == endR[ 0 ] ? 0 : 1;
+    mb->sprBody = tr->roller[ drive ].body;
+
+    // Each end's joint chain from the root. A joint is a SHAPE SLOT when it
+    // can move the roller's center: any prismatic, and any revolute but the
+    // roller's own spin. Planar only: slots slide along x or z or turn about y.
+    int nslot = 0;
+    for ( int e = 0 ; e < 2 ; e++ ) {
+        int body = tr->roller[ endR[ e ] ].body;
+        int chain[ BELT_MAX_CHAIN ], nc = 0;
+        for ( int b = body ; b != tr->root ; b = m->body[ b ].parent ) {
+            if ( nc >= BELT_MAX_CHAIN ) {
+                snprintf( err, errSize, "%s: track '%s': end roller %d is more than %d joints from the root", path, tr->name, body, BELT_MAX_CHAIN );
+                return 1;
+            }
+            chain[ nc++ ] = b;
+        }
+        BeltEnd *be = &d->end[ e ];
+        be->body = body;
+        be->r = tr->roller[ endR[ e ] ].radius;
+        be->nj = nc;
+        for ( int k = 0 ; k < nc ; k++ ) {
+            const ModelBody *mbd = &m->body[ chain[ nc - 1 - k ] ];
+            BeltJoint *j = &be->j[ k ];
+            j->type = mbd->jtype == JOINT_PRISMATIC ? 'P' : 'R';
+            j->axis = mbd->axis;
+            for ( int c = 0 ; c < 3 ; c++ ) j->tree[ c ] = mbd->tree[ c ];
+            if ( mbd->jtype != JOINT_PRISMATIC && mbd->jtype != JOINT_REVOLUTE ) {
+                snprintf( err, errSize, "%s: track '%s': end roller chain joints must be revolute or prismatic", path, tr->name );
+                return 1;
+            }
+            int last = k == nc - 1;
+            if ( j->type == 'R' && last ) {
+                if ( j->axis != 'y' ) {
+                    snprintf( err, errSize, "%s: track '%s': end roller %d must spin about y", path, tr->name, body );
+                    return 1;
+                }
+                j->slot = -1;
+                continue;
+            }
+            if ( ( j->type == 'R' && j->axis != 'y' ) || ( j->type == 'P' && j->axis == 'y' ) ) {
+                snprintf( err, errSize, "%s: track '%s': end roller chain joint on body %d leaves the x-z plane",
+                          path, tr->name, chain[ nc - 1 - k ] );
+                return 1;
+            }
+            j->slot = nslot;
+            mb->slotBody[ nslot ] = chain[ nc - 1 - k ];
+            nslot++;
+        }
+    }
+    {
+        const BeltEnd *se = &d->end[ d->spr ];
+        if ( se->nj != 1 || se->j[ 0 ].type != 'R' ) {
+            snprintf( err, errSize, "%s: track '%s': the drive sprocket must be a revolute-y body directly on the root", path, tr->name );
+            return 1;
+        }
+    }
+
+    // Nodes: evenly between the end centers, on the taut belt around every
+    // roller -- so the road wheels start on the lower run, as the shoe band's
+    // do. trkBuildBelt walks counter-clockwise from the bottom, so the lower
+    // run is where the path heads +x.
+    const int n = tr->aleNodes;
+    d->n = n;
+    d->wSlot0 = nslot;
+    d->nshape = nslot + n;
+    for ( int k = 0 ; k < n ; k++ ) mb->slotBody[ nslot + k ] = -1;
+    for ( int j = 0 ; j < d->nshape ; j++ ) d->shape0[ j ] = 0.0;
+    {
+        TrkSeg seg[ 2 * MODEL_MAX_ROLLERS + 2 ];
+        int nseg = 0;
+        double P = trkBuildBelt( cen, rad, tr->nroller, seg, (int)( sizeof seg / sizeof seg[0] ), &nseg );
+        double xL = cen[ endR[ 0 ] ].x, xR = cen[ endR[ 1 ] ].x;
+        const int NS = 20000;
+        for ( int k = 0 ; k < n ; k++ ) {
+            double x = xL + ( k + 1 ) * ( xR - xL ) / ( n + 1 );
+            int found = 0;
+            double ph;
+            TrkV2 prev = trkPoint( seg, nseg, 0.0, &ph );
+            double prevPh = ph;
+            for ( int i = 1 ; i <= NS && !found ; i++ ) {
+                TrkV2 cur = trkPoint( seg, nseg, P * i / NS, &ph );
+                if ( cos( prevPh ) > 0 && cos( ph ) > 0 && prev.x <= x && cur.x >= x && cur.x > prev.x ) {
+                    d->xs[ k ] = x;
+                    d->zbar[ k ] = prev.z + ( cur.z - prev.z ) * ( x - prev.x ) / ( cur.x - prev.x );
+                    found = 1;
+                }
+                prev = cur;
+                prevPh = ph;
+            }
+            if ( !found ) {
+                snprintf( err, errSize, "%s: track '%s': could not place ale node %d on the lower run", path, tr->name, k );
+                return 1;
+            }
+        }
+    }
+
+    // Contact stations, evenly in span parameter over [-1, n] (belt_desc.h).
+    d->nsta = tr->aleStations > 0 ? tr->aleStations : 4 * ( n + 1 );
+    if ( d->nsta < 2 || d->nsta > 4 * BELT_MAX_NODES ) {
+        snprintf( err, errSize, "%s: track '%s': stations must be 2..%d", path, tr->name, 4 * BELT_MAX_NODES );
+        return 1;
+    }
+    for ( int i = 0 ; i < d->nsta ; i++ ) d->sta[ i ] = -1.0 + ( n + 1 ) * (double)i / ( d->nsta - 1 );
+
+    mb->kn = tr->kn;
+    mb->kt = tr->kt;
+    mb->mu = tr->mu;
+    mb->hasPad = tr->hasPad;
+    mb->padZ = tr->padZ;
+    mb->padWid = tr->padWid;
+    mb->thickness = tr->thickness;
+    return 0;
+}
+
 static int modelLoad( const char *path, Model *m, char *err, size_t errSize ) {
     FILE *f = fopen( path, "r" );
     if ( !f ) {
@@ -1277,6 +1510,11 @@ static int modelLoad( const char *path, Model *m, char *err, size_t errSize ) {
                 curTrack->hasPad = 1;
             } else if ( !strcmp( key, "thickness" ) ) {
                 if ( sscanf( rest, "%lf", &curTrack->thickness ) != 1 ) goto badArgs;
+            } else if ( !strcmp( key, "ale" ) ) {
+                if ( sscanf( rest, "%d", &curTrack->aleNodes ) != 1 ) goto badArgs;
+                curTrack->ale = 1;
+            } else if ( !strcmp( key, "stations" ) ) {
+                if ( sscanf( rest, "%d", &curTrack->aleStations ) != 1 ) goto badArgs;
             } else {
                 snprintf( err, errSize, "%s:%d: unknown keyword '%s' in track block", path, lineNo, key );
                 goto fail;
@@ -1541,6 +1779,23 @@ static int modelLoad( const char *path, Model *m, char *err, size_t errSize ) {
     TrkV2 trkPin[ MODEL_MAX_BODIES ];                  // scratch: pin positions
     for ( int i = 0 ; i < MODEL_MAX_BODIES ; i++ ) trkAngle[ i ] = 0;
 
+    // ALE belts first: each 'ale' track becomes an m->belt[] entry and leaves
+    // m->track[], so the shoe expansion below and every consumer of shoe
+    // bands only ever see shoe bands.
+    {
+        int kept = 0;
+        for ( int t = 0 ; t < m->ntrack ; t++ ) {
+            if ( !m->track[ t ].ale ) { m->track[ kept++ ] = m->track[ t ]; continue; }
+            if ( m->nbelt >= BELT_MAX_BELTS ) {
+                snprintf( err, errSize, "%s: too many ale belts (max %d)", path, BELT_MAX_BELTS );
+                goto fail;
+            }
+            if ( modelAleBelt( m, &m->track[ t ], &m->belt[ m->nbelt ], path, err, errSize ) ) goto fail;
+            m->nbelt++;
+        }
+        m->ntrack = kept;
+    }
+
     for ( int t = 0 ; t < m->ntrack ; t++ ) {
         ModelTrack *tr = &m->track[ t ];
         if ( tr->root < 0 || tr->root >= m->nbod ) {
@@ -1786,6 +2041,33 @@ static int modelLoad( const char *path, Model *m, char *err, size_t errSize ) {
         m->vidx[ i ] = vi;
         qi += modelBodyNq( &m->body[ i ] );
         vi += modelBodyNv( &m->body[ i ] );
+    }
+    m->nq = qi;
+    m->nv = vi;
+
+    // ALE belt coordinates: the shape slots that are tree joints take those
+    // joints' indices; the node deflections are appended after every body.
+    m->nqTree = qi;
+    m->nvTree = vi;
+    for ( int b = 0 ; b < m->nbelt ; b++ ) {
+        ModelBelt *mb = &m->belt[ b ];
+        BeltDesc *bd = &mb->d;
+        bd->rootQi = m->qidx[ bd->root ];
+        bd->rootVi = m->vidx[ bd->root ];
+        bd->sprVi  = m->vidx[ mb->sprBody ];
+        for ( int j = 0 ; j < bd->nshape ; j++ ) {
+            if ( mb->slotBody[ j ] >= 0 ) {
+                bd->shapeQi[ j ] = m->qidx[ mb->slotBody[ j ] ];
+                bd->shapeVi[ j ] = m->vidx[ mb->slotBody[ j ] ];
+            } else {
+                bd->shapeQi[ j ] = qi++;
+                bd->shapeVi[ j ] = vi++;
+            }
+        }
+    }
+    if ( qi > MODEL_MAX_Q || vi > MODEL_MAX_V ) {
+        snprintf( err, errSize, "%s: belt node coordinates overflow MODEL_MAX_Q/V", path );
+        goto fail;
     }
     m->nq = qi;
     m->nv = vi;

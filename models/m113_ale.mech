@@ -1,0 +1,475 @@
+# m113 with a planar ALE BELT per side in place of its two 63-shoe bands.
+#
+# Everything above the track blocks -- hull, sprockets, idler carriers and
+# tensioners, torsion-bar trailing arms, shocks -- is models/m113.mech
+# verbatim, so this model and that one are the same vehicle and the per-shoe
+# one is the reference for this one. (The commentary carried over from it
+# about shoes, pins and pads describes that reference.)
+#
+# What changes is the band. Each side is one 'track ... ale' block: no shoe
+# bodies and no closure loop, but 11 lower-run nodes, each a vertical
+# deflection coordinate, through which belt material flows at the sprocket's
+# surface speed. The belt is inextensible; its tension is the length
+# constraint's multiplier, and the idler tensioner is its compliance. The
+# expansion that made m113 153 bodies (nv 168, nc 4) now leaves 27 bodies
+# (nv 32 + 22 node coordinates, two belt-length rows).
+#
+# The sprocket is FORWARD (x = 0) and the idler aft (x = -3.95), so each belt
+# drives from its end[1]. Belt mass per length is the shoe's 18.02 kg over its
+# 0.154 m pitch, 117 kg/m.
+
+gravity 0 0 -9.81
+stab 0.05
+
+body                     # 0: hull, full M113 sprung mass, free-flying
+parent -1
+joint floating
+tree 0 0 0
+mass 7819.24
+cg -2.006 0 0.406
+inertia 13983.08 27287.61 28805.57 0 0 0
+fext 1
+
+# ---------------------------------------------------------------------------
+# Left track assembly (y = +1.0795)
+# ---------------------------------------------------------------------------
+
+body                     # 1: sprocket L (drive input)
+parent 0
+joint revolute y
+tree 0 1.0795 0
+mass 27.68
+cg 0 0 0
+inertia 0.646 0.883 0.646 0 0 0
+fext 1                   # contact reaction from the track band
+
+body                     # 2: idler carrier L, slides fore/aft on the hull
+parent 0
+joint prismatic x
+tree -3.95 1.0795 -0.12  # frame at the idler axle (a prismatic joint does not
+mass 10.0                # care where along its axis the frame sits)
+cg 0 -0.1 0
+inertia 0.04 0.04 0.04 0 0 0
+
+body                     # 3: idler wheel L, radius 0.255
+parent 2
+joint revolute y
+tree 0 0 0
+mass 25.76
+cg 0 0 0
+inertia 0.618 1.12 0.618 0 0 0
+fext 1                   # contact reaction from the track band
+
+body                     # 4: arm L1 (torsion-bar trailing arm)
+parent 0
+joint revolute y
+tree -0.367 0.9595 -0.081
+mass 75.26
+cg -0.144 0 -0.067
+inertia 0.37 0.77 0.77 0 0 0
+
+body                     # 5: road wheel L1, radius 0.305
+parent 4
+joint revolute y
+tree -0.288 0.12 -0.134
+mass 35.56
+cg 0 0 0
+inertia 1.14 2.16 1.14 0 0 0
+fext 1
+
+body                     # 6: arm L2
+parent 0
+joint revolute y
+tree -1.034 0.9595 -0.081
+mass 75.26
+cg -0.144 0 -0.067
+inertia 0.37 0.77 0.77 0 0 0
+
+body                     # 7: road wheel L2
+parent 6
+joint revolute y
+tree -0.288 0.12 -0.134
+mass 35.56
+cg 0 0 0
+inertia 1.14 2.16 1.14 0 0 0
+fext 1
+
+body                     # 8: arm L3
+parent 0
+joint revolute y
+tree -1.701 0.9595 -0.081
+mass 75.26
+cg -0.144 0 -0.067
+inertia 0.37 0.77 0.77 0 0 0
+
+body                     # 9: road wheel L3
+parent 8
+joint revolute y
+tree -0.288 0.12 -0.134
+mass 35.56
+cg 0 0 0
+inertia 1.14 2.16 1.14 0 0 0
+fext 1
+
+body                     # 10: arm L4
+parent 0
+joint revolute y
+tree -2.368 0.9595 -0.081
+mass 75.26
+cg -0.144 0 -0.067
+inertia 0.37 0.77 0.77 0 0 0
+
+body                     # 11: road wheel L4
+parent 10
+joint revolute y
+tree -0.288 0.12 -0.134
+mass 35.56
+cg 0 0 0
+inertia 1.14 2.16 1.14 0 0 0
+fext 1
+
+body                     # 12: arm L5
+parent 0
+joint revolute y
+tree -3.034 0.9595 -0.081
+mass 75.26
+cg -0.144 0 -0.067
+inertia 0.37 0.77 0.77 0 0 0
+
+body                     # 13: road wheel L5
+parent 12
+joint revolute y
+tree -0.288 0.12 -0.134
+mass 35.56
+cg 0 0 0
+inertia 1.14 2.16 1.14 0 0 0
+fext 1
+
+# ---------------------------------------------------------------------------
+# Right track assembly (y = -1.0795), the mirror image
+# ---------------------------------------------------------------------------
+
+body                     # 14: sprocket R (drive input)
+parent 0
+joint revolute y
+tree 0 -1.0795 0
+mass 27.68
+cg 0 0 0
+inertia 0.646 0.883 0.646 0 0 0
+fext 1                   # contact reaction from the track band
+
+body                     # 15: idler carrier R
+parent 0
+joint prismatic x
+tree -3.95 -1.0795 -0.12
+mass 10.0
+cg 0 0.1 0
+inertia 0.04 0.04 0.04 0 0 0
+
+body                     # 16: idler wheel R
+parent 15
+joint revolute y
+tree 0 0 0
+mass 25.76
+cg 0 0 0
+inertia 0.618 1.12 0.618 0 0 0
+fext 1                   # contact reaction from the track band
+
+body                     # 17: arm R1
+parent 0
+joint revolute y
+tree -0.367 -0.9595 -0.081
+mass 75.26
+cg -0.144 0 -0.067
+inertia 0.37 0.77 0.77 0 0 0
+
+body                     # 18: road wheel R1
+parent 17
+joint revolute y
+tree -0.288 -0.12 -0.134
+mass 35.56
+cg 0 0 0
+inertia 1.14 2.16 1.14 0 0 0
+fext 1
+
+body                     # 19: arm R2
+parent 0
+joint revolute y
+tree -1.034 -0.9595 -0.081
+mass 75.26
+cg -0.144 0 -0.067
+inertia 0.37 0.77 0.77 0 0 0
+
+body                     # 20: road wheel R2
+parent 19
+joint revolute y
+tree -0.288 -0.12 -0.134
+mass 35.56
+cg 0 0 0
+inertia 1.14 2.16 1.14 0 0 0
+fext 1
+
+body                     # 21: arm R3
+parent 0
+joint revolute y
+tree -1.701 -0.9595 -0.081
+mass 75.26
+cg -0.144 0 -0.067
+inertia 0.37 0.77 0.77 0 0 0
+
+body                     # 22: road wheel R3
+parent 21
+joint revolute y
+tree -0.288 -0.12 -0.134
+mass 35.56
+cg 0 0 0
+inertia 1.14 2.16 1.14 0 0 0
+fext 1
+
+body                     # 23: arm R4
+parent 0
+joint revolute y
+tree -2.368 -0.9595 -0.081
+mass 75.26
+cg -0.144 0 -0.067
+inertia 0.37 0.77 0.77 0 0 0
+
+body                     # 24: road wheel R4
+parent 23
+joint revolute y
+tree -0.288 -0.12 -0.134
+mass 35.56
+cg 0 0 0
+inertia 1.14 2.16 1.14 0 0 0
+fext 1
+
+body                     # 25: arm R5
+parent 0
+joint revolute y
+tree -3.034 -0.9595 -0.081
+mass 75.26
+cg -0.144 0 -0.067
+inertia 0.37 0.77 0.77 0 0 0
+
+body                     # 26: road wheel R5
+parent 25
+joint revolute y
+tree -0.288 -0.12 -0.134
+mass 35.56
+cg 0 0 0
+inertia 1.14 2.16 1.14 0 0 0
+fext 1
+
+# ---------------------------------------------------------------------------
+# Torsion bars: one per road-wheel station, on the arm's own joint.
+# q0 = preload/k = -1e4 / 2.5e4 = -0.4 rad reproduces Chrono's preload.
+# ---------------------------------------------------------------------------
+
+rsda torsion_L1
+joint 4
+k 2.5e4
+c 5e2
+q0 -0.4
+
+rsda torsion_L2
+joint 6
+k 2.5e4
+c 5e2
+q0 -0.4
+
+rsda torsion_L3
+joint 8
+k 2.5e4
+c 5e2
+q0 -0.4
+
+rsda torsion_L4
+joint 10
+k 2.5e4
+c 5e2
+q0 -0.4
+
+rsda torsion_L5
+joint 12
+k 2.5e4
+c 5e2
+q0 -0.4
+
+rsda torsion_R1
+joint 17
+k 2.5e4
+c 5e2
+q0 -0.4
+
+rsda torsion_R2
+joint 19
+k 2.5e4
+c 5e2
+q0 -0.4
+
+rsda torsion_R3
+joint 21
+k 2.5e4
+c 5e2
+q0 -0.4
+
+rsda torsion_R4
+joint 23
+k 2.5e4
+c 5e2
+q0 -0.4
+
+rsda torsion_R5
+joint 25
+k 2.5e4
+c 5e2
+q0 -0.4
+
+# ---------------------------------------------------------------------------
+# Shocks: stations 1, 2 and 5 only. Hull anchor above, arm anchor below;
+# design length 0.6317 (a pure damper never reads l0).
+# ---------------------------------------------------------------------------
+
+poi shock_L1_hull  0 -0.955 0.9595 0.085
+poi shock_L1_arm   4 -0.104 0 -0.240
+tsda shock_L1
+from shock_L1_hull
+to shock_L1_arm
+k 0
+c 1e2
+l0 0.63174
+
+poi shock_L2_hull  0 -1.622 0.9595 0.085
+poi shock_L2_arm   6 -0.104 0 -0.240
+tsda shock_L2
+from shock_L2_hull
+to shock_L2_arm
+k 0
+c 1e2
+l0 0.63174
+
+poi shock_L5_hull  0 -3.622 0.9595 0.085
+poi shock_L5_arm  12 -0.104 0 -0.240
+tsda shock_L5
+from shock_L5_hull
+to shock_L5_arm
+k 0
+c 1e2
+l0 0.63174
+
+poi shock_R1_hull  0 -0.955 -0.9595 0.085
+poi shock_R1_arm  17 -0.104 0 -0.240
+tsda shock_R1
+from shock_R1_hull
+to shock_R1_arm
+k 0
+c 1e2
+l0 0.63174
+
+poi shock_R2_hull  0 -1.622 -0.9595 0.085
+poi shock_R2_arm  19 -0.104 0 -0.240
+tsda shock_R2
+from shock_R2_hull
+to shock_R2_arm
+k 0
+c 1e2
+l0 0.63174
+
+poi shock_R5_hull  0 -3.622 -0.9595 0.085
+poi shock_R5_arm  25 -0.104 0 -0.240
+tsda shock_R5
+from shock_R5_hull
+to shock_R5_arm
+k 0
+c 1e2
+l0 0.63174
+
+# ---------------------------------------------------------------------------
+# Idler tensioners: hull anchor forward of the carrier anchor, so the
+# compressed spring drives the carrier rearward and tensions the band.
+# l0 = design anchor spacing + preload/k = 0.50 + 2e4/1e6 = 0.52, which is
+# what makes the preload at the design pose the 2e4 N intended.
+# ---------------------------------------------------------------------------
+
+poi tens_L_hull     0 -3.45 0.8795 -0.12
+poi tens_L_carrier  2 0 -0.2 0
+tsda tens_L
+from tens_L_hull
+to tens_L_carrier
+k 1e6
+c 1.4e4
+l0 0.52
+
+poi tens_R_hull     0 -3.45 -0.8795 -0.12
+poi tens_R_carrier 15 0 0.2 0
+tsda tens_R
+from tens_R_hull
+to tens_R_carrier
+k 1e6
+c 1.4e4
+l0 0.52
+
+# ---------------------------------------------------------------------------
+# The two ALE belts. Same rollers, material and pads as m113's bands; 11 nodes
+# put one about every 0.33 m along the 3.95 m lower run, roughly two per
+# road-wheel spacing.
+# ---------------------------------------------------------------------------
+
+track band_L
+root 0
+plane xz
+pitch 0.154
+mass 18.02
+cg 0 0 0
+inertia 0.22 0.04 0.25 0 0 0
+roller 1 0.245 end drive            # sprocket: the no-slip drive
+roller 3 0.255 end                  # idler wheel, on the tensioned carrier
+roller 5 0.305                      # road wheels: belt contact only
+roller 7 0.305
+roller 9 0.305
+roller 11 0.305
+roller 13 0.305
+pad -0.03 0.12 0.36
+thickness 0.03
+kn 2.5e6
+kt 2e5
+mu 0.8
+ale 11
+
+track band_R
+root 0
+plane xz
+pitch 0.154
+mass 18.02
+cg 0 0 0
+inertia 0.22 0.04 0.25 0 0 0
+roller 14 0.245 end drive
+roller 16 0.255 end
+roller 18 0.305
+roller 20 0.305
+roller 22 0.305
+roller 24 0.305
+roller 26 0.305
+pad -0.03 0.12 0.36
+thickness 0.03
+kn 2.5e6
+kt 2e5
+mu 0.8
+ale 11
+
+# ---------------------------------------------------------------------------
+# GROUND. Flat, at z = -0.55: the settled lower run rests on the road wheels
+# (centres z = -0.215, radius 0.305, so the pin line lands at -0.52) and the pad
+# face is 0.03 below that. The design pose above is therefore ALREADY the ride
+# height -- the vehicle needs no drop, which is why src/sim/main.c only ever
+# lifts a model clear of the ground and never lowers one onto it.
+#
+# kn is sized per contact point: 208 pads carry the 1.11e5 N vehicle weight at
+# about 534 N each, so 1.1e5 N/m gives ~5 mm sinkage. That is deliberately close
+# to the band's own kn 2e5, so the two springs in series contribute comparable
+# deflection and neither one dominates the ride height.
+# ---------------------------------------------------------------------------
+ground
+plane 0 0 1 -0.55
+kn 1.1e5
+mu 0.8
