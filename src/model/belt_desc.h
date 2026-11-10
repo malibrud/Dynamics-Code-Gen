@@ -67,9 +67,16 @@ typedef struct {
     int    wSlot0;        // shape slot of node 0's deflection; nodes are consecutive
     double xs[ BELT_MAX_NODES ], zbar[ BELT_MAX_NODES ];
 
-    // Contact stations: fixed points along the lower run, by node-span
-    // parameter u in [-1, n]: -1 is end[0]'s leave tangent point, k is node k,
-    // n is end[1]'s arrive tangent point. Eulerian like the nodes.
+    // Contact stations: fixed points on the belt, Eulerian like the nodes, by
+    // a parameter u that increases along the belt (so neighbours in the list
+    // are neighbours on the belt):
+    //   [-2, -1)  end[0]'s wrap, from its upper tangent point (-2) around to
+    //             the lower run (-1), evenly in wrap angle at the design pose
+    //   [-1, n]   the lower run, by node-span parameter: -1 is end[0]'s leave
+    //             tangent point, k is node k, n is end[1]'s arrive tangent point
+    //   (n, n+1]  end[1]'s wrap, from the lower run around to its upper tangent
+    // A wrap station rides one arc piece at a fixed parameter along it, chosen
+    // at the design pose by beltFinish() (staPiece/staXi below).
     int    nsta;
     double sta[ 4 * BELT_MAX_NODES ];
 
@@ -85,4 +92,8 @@ typedef struct {
     int    kL, kR, kSprA, kSprB;
     double a0;
     double L0;
+    // Per station: the arc piece a wrap station rides and its parameter along
+    // it; -1 for a lower-run station, which beltStationPt places from u.
+    int    staPiece[ 4 * BELT_MAX_NODES ];
+    double staXi[ 4 * BELT_MAX_NODES ];
 } BeltDesc;

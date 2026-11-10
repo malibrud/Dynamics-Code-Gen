@@ -1734,7 +1734,10 @@ kinetic energy -- derived in `src/belt/belt_ref.hpp`.
   pure tree it reproduces the old array exactly (asserted), and every tree
   model's generated code is byte-identical.
 - `src/contact/belt_contact.h` -- ground and road-wheel contact at fixed
-  stations along the lower run, and `src/sim/belt_sim.c`, the harness.
+  stations along the lower run and around both end rollers' wraps (`wrap <n>`
+  per wrap, default about the lower run's spacing; each wrap station rides one
+  arc piece at a parameter frozen at the design pose), and
+  `src/sim/belt_sim.c`, the harness.
 
 **Contact forces come in two slots per station.** A contact potential over the
 lower run depends on the belt's shape, not on which material is at a station,
@@ -1750,11 +1753,12 @@ paid for -- the unpowered `track_min_ale` accelerated forward at 0.02 m/s^2.
 | | m113 (shoes) | m113_ale |
 | --- | ---: | ---: |
 | `fwd_dyn_crba` | 158 us | 42 us |
-| full step on flat ground | ~175 us at dt 1.87e-4 | 54 us at dt 1.87e-4 (3.5x real time) |
-| half-round, 1500 N.m, 8 s | crosses, +16.0 m, rises 0.29 m | crosses, +20.5 m, rises 0.37 m (2.7x real time) |
+| full step on flat ground | ~175 us at dt 1.87e-4 | 59 us at dt 1.87e-4 (3.2x real time) |
+| half-round, 1500 N.m, 8 s | crosses, +16.0 m, rises 0.29 m | crosses, +20.5 m, rises 0.37 m (2.4x real time) |
 | 0.3 m step, 1500 N.m | climbs, +4.92 m | **stalls** on the lip; climbs at 3000 N.m |
 
-Flat settle carries the weight to 0.11% (`track_min_ale` 0.00%).
+Flat settle carries the weight to 0.11% (`track_min_ale` 0.00%). The step
+times include the wrap stations, about 9% of the step (54 us without).
 `track_min_ale` is 9.2 us per call, against the 16-shoe `track_min`'s 2.5 us:
 a band that small has too few shoes for the belt to save anything.
 
@@ -1793,9 +1797,17 @@ optimized or not, and build.bat no longer links them with `/STACK`.
   -- the same 1.87e-4 the shoe band gets -- so the belt's whole gain is in the
   cost per step. The remaining per-belt cost is mostly the bias's local second
   derivatives of geometry, one set per quadrature point.
-- **The step needs twice the torque.** Stations cover the lower run only, so
-  the belt wrapped round the sprocket, which meets a step face first, has no
-  contact; the shoe band's wrap shoes do.
+- **The step needs twice the torque, and why is not known yet.** At 1500 N.m
+  the vehicle rides 0.26 m up the 0.3 m step's lip, slides back, and sits
+  nose-up on it with the sprocket stopped; the shoe band climbs. Three causes
+  have been ruled out by running them: contact on the end rollers' wraps
+  (added -- the run is unchanged to the last digit, because the lower run's
+  front span meets the lip first and lifts the sprocket wrap clear of the
+  face); station spacing on the lip (twice the lower-run stations, still
+  stalls); and a rigid front span (18 nodes instead of 11, putting the last
+  one 0.2 m from the sprocket: still stalls, and rises less). An 18-node belt
+  is also ~70k temps and overflows the default 1 MB stack, which putting each
+  belt in a function of its own would fix.
 - **The settled ride height differs** from the design pose by ~5 cm (hull up,
   nodes down); not yet compared against the shoe band's settled pose.
 

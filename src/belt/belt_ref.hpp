@@ -113,14 +113,14 @@ static void beltQuatToR( const double *Q, double R[ 3 ][ 3 ] ) {
 // generalized forces.
 // mesh = true: the EULERIAN station's velocity instead, without the flow
 // along the tangent -- what a conservative station force maps through.
-static void beltStationKin( const BeltDesc &d, const double *qs, const double *u, double staU,
+static void beltStationKin( const BeltDesc &d, const double *qs, const double *u, int sta,
                             double r[ 3 ], double v[ 3 ], bool mesh = false ) {
     typedef Dual<double> D;
     D qsd[ BELT_MAX_SHAPE ];
     for ( int i = 0 ; i < d.nshape ; i++ ) qsd[ i ] = D( qs[ i ], u[ 7 + i ] );
     static BeltGeo<D> g;
     beltPoints( d, qsd, &g );
-    BeltPt<D> p = beltStationPt( d, g, staU );
+    BeltPt<D> p = beltStationPtIdx( d, g, sta );
     const double sdot = -d.end[ d.spr ].r * u[ 6 ];
     double c = mesh ? 0.0 : sdot - p.ell.d;
     r[ 0 ] = p.x.v;  r[ 1 ] = d.y;  r[ 2 ] = p.z.v;
@@ -269,7 +269,7 @@ static void beltReference( const BeltDesc &d, const double *q, const double *qd,
     for ( int i = 0 ; i < n ; i++ ) o->Qsta[ i ] = 0.0;
     for ( int s = 0 ; s < d.nsta ; s++ ) {
         double r[ 3 ], v[ 3 ];
-        beltStationKin( d, qs, u, d.sta[ s ], r, v );
+        beltStationKin( d, qs, u, s, r, v );
         for ( int i = 0 ; i < 3 ; i++ ) {
             o->staPos[ s ][ i ] = pos[ i ] + R[ i ][ 0 ] * r[ 0 ] + R[ i ][ 1 ] * r[ 1 ] + R[ i ][ 2 ] * r[ 2 ];
             o->staVel[ s ][ i ] = R[ i ][ 0 ] * v[ 0 ] + R[ i ][ 1 ] * v[ 1 ] + R[ i ][ 2 ] * v[ 2 ];
@@ -282,7 +282,7 @@ static void beltReference( const BeltDesc &d, const double *q, const double *qd,
             double e[ BELT_MAX_LOC ] = { 0 };
             for ( int k = 0 ; k < n ; k++ ) {
                 e[ k ] = 1.0;
-                beltStationKin( d, qs, e, d.sta[ s ], r, v, half == 0 );
+                beltStationKin( d, qs, e, s, r, v, half == 0 );
                 e[ k ] = 0.0;
                 o->Qsta[ k ] += v[ 0 ] * fb[ 0 ] + v[ 1 ] * fb[ 1 ] + v[ 2 ] * fb[ 2 ];
             }

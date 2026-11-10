@@ -438,6 +438,41 @@ static void testModel( const char *path ) {
         // curve standing in for each road wheel's short wrap arc.
         CHECK( fabs( rel ) < 2e-3, "%s '%s': design length %.3e off the taut belt", path, d.name, rel );
 
+        // Stations at the design pose: every wrap station on its roller's
+        // circle, and the list running along the belt without a jump -- a
+        // wrap station frozen onto the wrong arc piece would land on the far
+        // side of its wrap, or on the other roller.
+        {
+            double qs0[ BELT_MAX_SHAPE ];
+            for ( int j = 0 ; j < d.nshape ; j++ ) qs0[ j ] = d.shape0[ j ];
+            static BeltGeo<double> gd;
+            beltPoints( d, qs0, &gd );
+            double offCircle = 0.0, gapMax = 0.0, gapSum = 0.0;
+            int nWrap = 0;
+            BV2<double> prev = bv<double>( 0.0, 0.0 );
+            for ( int s = 0 ; s < d.nsta ; s++ ) {
+                BeltPt<double> pt = beltStationPtIdx( d, gd, s );
+                if ( d.staPiece[ s ] >= 0 ) {
+                    int e = d.sta[ s ] < -1.0 ? 0 : 1;
+                    double dist = hypot( pt.x - gd.cen[ e ].x, pt.z - gd.cen[ e ].z );
+                    offCircle = fmax( offCircle, fabs( dist - d.end[ e ].r ) );
+                    nWrap++;
+                }
+                if ( s > 0 ) {
+                    double gap = hypot( pt.x - prev.x, pt.z - prev.z );
+                    gapMax = fmax( gapMax, gap );
+                    gapSum += gap;
+                }
+                prev = bv<double>( pt.x, pt.z );
+            }
+            CHECK( d.nsta < 2 || nWrap == 0 || d.staPiece[ 0 ] >= 0, "%s '%s': end[0]'s wrap stations not placed", path, d.name );
+            double gapMean = d.nsta > 1 ? gapSum / ( d.nsta - 1 ) : 0.0;
+            CHECK( offCircle < 1e-12, "%s '%s': a wrap station is %.3e off its roller's circle", path, d.name, offCircle );
+            CHECK( gapMax < 2.5 * gapMean, "%s '%s': station list jumps (gap %.4f against mean %.4f)", path, d.name, gapMax, gapMean );
+            printf( "belt: %s '%s': %d wrap stations on their circles to %.1e, largest gap %.4f m against mean %.4f\n",
+                    path, d.name, nWrap, offCircle, gapMax, gapMean );
+        }
+
         if ( strstr( path, "track_min_ale" ) ) {
             BeltDesc h = makeDesc( true );
             CHECK( fabs( d.L0 - h.L0 ) < 1e-12, "loaded vs hand-built length %.15f vs %.15f", d.L0, h.L0 );

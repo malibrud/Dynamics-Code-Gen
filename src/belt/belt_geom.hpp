@@ -405,6 +405,32 @@ BeltPt<S> beltStationPt( const BeltDesc &d, const BeltGeo<S> &g, double u ) {
     return q;
 }
 
+// Station s, whichever part of the belt it is on: a lower-run station from its
+// span parameter, a wrap station as a point on its arc piece at its frozen
+// parameter -- angle a0 + xi*sweep, which is exact on the circle even when the
+// pose has carried xi a little past the piece's end, and ell = pieceL0 +
+// xi*len exactly as at a quadrature point on that arc.
+template <class S>
+BeltPt<S> beltStationPtIdx( const BeltDesc &d, const BeltGeo<S> &g, int s ) {
+    if ( d.staPiece[ s ] < 0 ) return beltStationPt( d, g, d.sta[ s ] );
+    const int pi = d.staPiece[ s ];
+    const double xi = d.staXi[ s ];
+    const BeltPiece<S> &p = g.piece[ pi ];
+    S a = p.a0 + p.sweep * xi;
+    S c = bcos( a ), sn = bsin( a );
+    BeltPt<S> q;
+    q.x = p.c.x + p.r * c;
+    q.z = p.c.z + p.r * sn;
+    q.tx = -sn;
+    q.tz = c;
+    q.kappa = bc<S>( 0.0 );
+    q.W = bc<S>( 0.0 );
+    q.ell = g.pieceL0[ pi ] + p.len * xi;
+    q.piece = pi;
+    q.xi = xi;
+    return q;
+}
+
 // The k that puts diff + 2*pi*k in (0, 2*pi).
 static int beltWrapK( double diff ) {
     int k = 0;
@@ -448,4 +474,30 @@ static void beltFinish( BeltDesc *d ) {
     static BeltGeo<double> g;
     beltPoints( *d, qs, &g );
     d->L0 = g.P;
+
+    // Wrap stations: the design angle each one sits at, evenly around its
+    // end's wrap measured from the lower run, and the arc piece holding that
+    // angle (the sprocket's wrap is two pieces, split at the material origin).
+    double sweepEnd[ 2 ] = { aLl - nrm + 2.0 * M_PI * d->kL, nrm - aRa + 2.0 * M_PI * d->kR };
+    for ( int s = 0 ; s < d->nsta ; s++ ) {
+        double u = d->sta[ s ];
+        d->staPiece[ s ] = -1;
+        d->staXi[ s ] = 0.0;
+        if ( u >= -1.0 && u <= n ) continue;
+        int e = u < -1.0 ? 0 : 1;
+        double f = e == 0 ? -1.0 - u : u - n;
+        double target = e == 0 ? aLl - f * sweepEnd[ 0 ] : aRa + f * sweepEnd[ 1 ];
+        for ( int pi = 0 ; pi < g.npiece && d->staPiece[ s ] < 0 ; pi++ ) {
+            const BeltPiece<double> &p = g.piece[ pi ];
+            if ( p.kind != BP_ARC || hypot( p.c.x - g.cen[ e ].x, p.c.z - g.cen[ e ].z ) > 1e-12 ) continue;
+            // Angle past the piece's start, in [0, 2*pi) up to roundoff -- not
+            // remainder()'s [-pi, pi], which on a wrap of exactly half a turn
+            // (track_min_ale's idler) can put the far end at -pi and drop it.
+            double th = target - p.a0;
+            th -= 2.0 * M_PI * floor( ( th + 1e-9 ) / ( 2.0 * M_PI ) );
+            if ( th > p.sweep + 1e-9 ) continue;
+            d->staPiece[ s ] = pi;
+            d->staXi[ s ] = th / p.sweep;
+        }
+    }
 }

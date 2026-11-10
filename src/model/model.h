@@ -220,6 +220,11 @@
 //     stations <n>                ale only: contact stations along the lower
 //                                 run, evenly in node-span parameter from end
 //                                 to end (default 4 per span)
+//     wrap <n>                    ale only: contact stations around EACH end
+//                                 roller's wrap, evenly in angle (default:
+//                                 about the lower run's spacing). The front
+//                                 wrap is what meets a step face first; 0
+//                                 leaves the wraps without contact
 //
 // Which surface a roller touches is NOT the same for all of them, and the
 // 'end' flag is what decides it:
@@ -426,6 +431,7 @@ typedef struct {
     int ale;
     int aleNodes;
     int aleStations;
+    int aleWrap;             // stations per wrap; -1 = default
     // filled during expansion:
     int shoe0;               // body index of the floating anchor shoe
     double linkLen;          // actual shoe length used = perimeter / N
@@ -1249,13 +1255,34 @@ static int modelAleBelt( Model *m, const ModelTrack *tr, ModelBelt *mb, const ch
         }
     }
 
-    // Contact stations, evenly in span parameter over [-1, n] (belt_desc.h).
-    d->nsta = tr->aleStations > 0 ? tr->aleStations : 4 * ( n + 1 );
-    if ( d->nsta < 2 || d->nsta > 4 * BELT_MAX_NODES ) {
-        snprintf( err, errSize, "%s: track '%s': stations must be 2..%d", path, tr->name, 4 * BELT_MAX_NODES );
-        return 1;
+    // Contact stations (belt_desc.h): end[0]'s wrap, the lower run evenly in
+    // span parameter over [-1, n], end[1]'s wrap -- in that order, which is
+    // the order along the belt. A wrap gets about the lower run's spacing
+    // unless 'wrap' says otherwise; beltFinish() places its stations on arcs.
+    {
+        int nLow = tr->aleStations > 0 ? tr->aleStations : 4 * ( n + 1 );
+        if ( nLow < 2 ) {
+            snprintf( err, errSize, "%s: track '%s': need at least 2 lower-run stations", path, tr->name );
+            return 1;
+        }
+        double ds = ( cen[ endR[ 1 ] ].x - cen[ endR[ 0 ] ].x ) / ( nLow - 1 );
+        int nw[ 2 ];
+        for ( int e = 0 ; e < 2 ; e++ ) {
+            int def = (int)( M_PI * d->end[ e ].r / ds + 0.5 );
+            nw[ e ] = tr->aleWrap >= 0 ? tr->aleWrap : ( def < 2 ? 2 : def );
+        }
+        d->nsta = nw[ 0 ] + nLow + nw[ 1 ];
+        if ( d->nsta > 4 * BELT_MAX_NODES ) {
+            snprintf( err, errSize, "%s: track '%s': %d stations (%d + %d lower + %d wrap) exceed %d",
+                      path, tr->name, d->nsta, nw[ 0 ], nLow, nw[ 1 ], 4 * BELT_MAX_NODES );
+            return 1;
+        }
+        int s = 0;
+        for ( int i = 0 ; i < nw[ 0 ] ; i++ ) d->sta[ s++ ] = -2.0 + (double)i / nw[ 0 ];
+        for ( int i = 0 ; i < nLow ; i++ )    d->sta[ s++ ] = -1.0 + ( n + 1 ) * (double)i / ( nLow - 1 );
+        for ( int i = 1 ; i <= nw[ 1 ] ; i++ ) d->sta[ s++ ] = n + (double)i / nw[ 1 ];
+        for ( int i = 0 ; i < d->nsta ; i++ ) d->staPiece[ i ] = -1;
     }
-    for ( int i = 0 ; i < d->nsta ; i++ ) d->sta[ i ] = -1.0 + ( n + 1 ) * (double)i / ( d->nsta - 1 );
 
     mb->kn = tr->kn;
     mb->kt = tr->kt;
@@ -1400,6 +1427,7 @@ static int modelLoad( const char *path, Model *m, char *err, size_t errSize ) {
             curTrack->root = -1;
             curTrack->mu = 0.8;             // sensible contact defaults
             curTrack->shoe0 = -1;
+            curTrack->aleWrap = -1;         // stations per wrap: the default spacing
             char name[ 64 ] = "";
             if ( sscanf( rest, "%63s", name ) == 1 ) {
                 if ( strlen( name ) >= MODEL_NAME_LEN ) {
@@ -1524,6 +1552,8 @@ static int modelLoad( const char *path, Model *m, char *err, size_t errSize ) {
                 curTrack->ale = 1;
             } else if ( !strcmp( key, "stations" ) ) {
                 if ( sscanf( rest, "%d", &curTrack->aleStations ) != 1 ) goto badArgs;
+            } else if ( !strcmp( key, "wrap" ) ) {
+                if ( sscanf( rest, "%d", &curTrack->aleWrap ) != 1 || curTrack->aleWrap < 0 ) goto badArgs;
             } else {
                 snprintf( err, errSize, "%s:%d: unknown keyword '%s' in track block", path, lineNo, key );
                 goto fail;

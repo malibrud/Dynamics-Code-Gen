@@ -381,7 +381,7 @@ void gen_belt_kane( FILE *f, System *sys, const vector<BeltDesc> &belts, int nbo
         // phi_r t), whose flow part is gathered by piece like the momentum's.
         vector<Kx> Qs( nloc, kc( 0.0 ) ), F0( np, kc( 0.0 ) ), F1( np, kc( 0.0 ) );
         for ( int s = 0 ; s < d.nsta ; s++ ) {
-            BeltPt<Kx> pt = beltStationPt( d, g, d.sta[ s ] );
+            BeltPt<Kx> pt = beltStationPtIdx( d, g, s );
             beltLocal( d, dq, pt, L );
             KVec3 fb[ 2 ];
             for ( int half = 0 ; half < 2 ; half++ ) {
@@ -482,7 +482,7 @@ void gen_belt_stations( FILE *f, const vector<BeltDesc> &belts ) {
         KEmitter em( format( "ks{}_", b ) );
         BeltLocal L;
         for ( int s = 0 ; s < d.nsta ; s++ ) {
-            BeltPt<Kx> pt = beltStationPt( d, g, d.sta[ s ] );
+            BeltPt<Kx> pt = beltStationPtIdx( d, g, s );
             beltLocal( d, dq, pt, L );
             KVec3 v;
             for ( size_t i = 0 ; i < L.R.size() ; i++ ) v = v + u[ L.R[ i ] ] * L.Xl[ i ];
