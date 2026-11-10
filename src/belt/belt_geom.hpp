@@ -82,6 +82,11 @@ struct BeltPiece {
 template <class S>
 struct BeltPt {
     S x, z, tx, tz, kappa, W, ell;
+    // Where it sits: its piece, and its parameter xi in [0, 1] along it, so
+    // ell = pieceL0[ piece ] + xi * len[ piece ] exactly (see the note on ell
+    // above beltPoints). The generator factors the belt's flow by piece on it.
+    int piece;
+    double xi;
 };
 
 template <class S>
@@ -183,7 +188,7 @@ static void beltAddHermite( BeltGeo<S> *g, BV2<S> p0, BV2<S> m0, BV2<S> p1, BV2<
     p.a = p0;  p.m0 = m0;
     p.b = p1;  p.m1 = m1;
     p.len = bc<S>( 0.0 );
-    for ( int k = 0 ; k < 4 ; k++ ) p.len = p.len + hermiteSpeed( p, kGl4x[ k ] ) * kGl4w[ k ];
+    for ( int k = 0 ; k < 2 ; k++ ) p.len = p.len + hermiteSpeed( p, kGl2x[ k ] ) * kGl2w[ k ];
 }
 
 // The path pieces in loop order from the material origin, and the shape
@@ -286,6 +291,8 @@ void beltPoints( const BeltDesc &d, const S *qs, BeltGeo<S> *g ) {
                 q.kappa = bc<S>( 0.0 );
                 q.W = len * kGl2w[ k ];
                 q.ell = prefix + len * kGl2x[ k ];
+                q.piece = pi;
+                q.xi = kGl2x[ k ];
             }
         } else if ( p.kind == BP_ARC ) {
             for ( int k = 0 ; k < 4 ; k++ ) {
@@ -299,10 +306,18 @@ void beltPoints( const BeltDesc &d, const S *qs, BeltGeo<S> *g ) {
                 q.kappa = bc<S>( 1.0 / p.r );
                 q.W = p.len * kGl4w[ k ];
                 q.ell = prefix + p.len * kGl4x[ k ];
+                q.piece = pi;
+                q.xi = kGl4x[ k ];
             }
         } else {
-            for ( int k = 0 ; k < 4 ; k++ ) {
-                double t = kGl4x[ k ];
+            // TWO points per Hermite span, the same rule as its length above
+            // (so the mass elements still sum to the belt's length exactly).
+            // Exact for cubics, and the spans are near-straight; what four
+            // bought was a finer split of the span's inertia, at twice the
+            // generated work -- every point carries second derivatives of its
+            // local geometry for the bias.
+            for ( int k = 0 ; k < 2 ; k++ ) {
+                double t = kGl2x[ k ];
                 double h[ 4 ], d1[ 4 ], d2[ 4 ];
                 hermiteBasis( t, h, d1, d2 );
                 BV2<S> X = hermiteAt( p, h ), X1 = hermiteAt( p, d1 ), X2 = hermiteAt( p, d2 );
@@ -313,10 +328,12 @@ void beltPoints( const BeltDesc &d, const S *qs, BeltGeo<S> *g ) {
                 q.tx = X1.x / sp;
                 q.tz = X1.z / sp;
                 q.kappa = ( X1.x * X2.z - X1.z * X2.x ) / ( sp * sp * sp );
-                q.W = sp * kGl4w[ k ];
+                q.W = sp * kGl2w[ k ];
                 // Arc length to this point, taken PROPORTIONAL to the span
                 // parameter -- see the note on ell above beltPoints.
                 q.ell = prefix + p.len * t;
+                q.piece = pi;
+                q.xi = t;
             }
         }
         prefix = prefix + p.len;
@@ -363,6 +380,8 @@ BeltPt<S> beltStationPt( const BeltDesc &d, const BeltGeo<S> &g, double u ) {
     else                      { int k = (int)u; pi = g.lower0 + 1 + k; t = u - k; }
     const BeltPiece<S> &p = g.piece[ pi ];
     BeltPt<S> q;
+    q.piece = pi;
+    q.xi = t;
     q.kappa = bc<S>( 0.0 );
     q.W = bc<S>( 0.0 );
     if ( p.kind == BP_STRAIGHT ) {

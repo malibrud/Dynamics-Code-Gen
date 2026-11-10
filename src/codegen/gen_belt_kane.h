@@ -93,40 +93,109 @@ struct KDir {
         for ( size_t j = 0 ; j < qs.size() ; j++ ) fwd.emplace( qs[ j ].id, qs[ j ] + eps * qds[ j ] );
         back.emplace( eps.id, kc( 0.0 ) );
     }
+    // Another symbol with its own rate (a placeholder whose D is a placeholder
+    // too). Only before the first use: the memos would otherwise be stale.
+    void addRate( Kx sym, Kx rate ) { fwd.emplace( sym.id, sym + eps * rate ); }
     Kx operator()( Kx e ) { return kSubsRec( kDiffRec( kSubsRec( e, fwd, m1 ), eps.id, m2 ), back, m3 ); }
     KVec3 operator()( const KVec3 &v ) { return KVec3( ( *this )( v[ 0 ] ), ( *this )( v[ 1 ] ), ( *this )( v[ 2 ] ) ); }
 };
 
-// Partial velocities (hull coordinates) and partial angular velocities
-// (about y) of the belt MATERIAL at point p, one per local speed:
-// [ hull w (3), hull v (3), sprocket rate, shape rates ].
-//   v_rel = sum_j ( dX/dq_j - t dl/dq_j ) qd_j + t sdot,   sdot = -R thetadot
-//   w_rel = -( dphi/dt|xi + c kappa ),  c = sdot - sum_j dl/dq_j qd_j
-// (belt_ref.hpp derives both.)
-// mesh = true gives the partial velocities of the EULERIAN point instead --
-// the same without the flow along the tangent: dX/dq_k for a shape rate, zero
-// for the sprocket. What a conservative station force maps through.
-static void beltPartials( const BeltDesc &d, vector<KPartial> &dq, const BeltPt<Kx> &p,
-                          vector<KVec3> &vr, vector<Kx> &wr, bool mesh = false ) {
-    const int ns = d.nshape;
+// THE FACTORIZATION. A point's geometry -- position, tangent, curvature, mass
+// element -- depends only on the few shape coordinates near it: the nodes of
+// its own Hermite span, or the tangent construction an end span or wrap hangs
+// off. Every OTHER coordinate reaches it only through its arc length,
+// ell = pieceL0[ p ] + xi * len[ p ], because moving any upstream node changes
+// how much belt lies upstream and hence how fast material flows past. So each
+// partial velocity splits into a LOCAL part and a flow part along the tangent:
+//
+//   v_r = Xl_r + phi_r t,      w_r = wl_r - phi_r kappa,      phi_r = a_r(p) + xi b_r(p)
+//
+// with Xl_r, wl_r nonzero only for the hull's six speeds and the point's local
+// shape coordinates, and the flow coefficients constant over a piece:
+//
+//   sprocket:   a = -R                 b = 0
+//   shape k:    a = -d pieceL0[p]/dq_k  b = -d len[p]/dq_k
+//   hull:       a = b = 0
+//
+// The flow velocity at a point is then Phi = alpha_p + xi beta_p, alpha_p =
+// sum_r a_r u_r and beta_p = sum_r b_r u_r, and everything dense in the shape
+// coordinates collapses into a few sums per piece -- moments in xi of the mass
+// element, and of the momentum density along the tangent:
+//
+//   M_rs  = sum_g ( rho W Xl_r.Xl_s + J W wl_r wl_s )
+//         + sum_p [ a_s C0_r + b_s C1_r ] + (r <-> s)          C_n,r = sum_g xi^n ( rho W t.Xl_r - J W kappa wl_r )
+//         + sum_p [ a_r a_s S0 + (a_r b_s + b_r a_s) S1 + b_r b_s S2 ]
+//                                                              S_n   = sum_g xi^n ( rho W + J W kappa^2 )
+//   p_r   = sum_g ( rho W V.Xl_r + J W w wl_r ) + sum_p ( a_r Q0 + b_r Q1 )
+//                                                              Q_n   = sum_g xi^n ( rho W V.t - J W kappa w )
+//
+// Per point the work is O(local^2); per piece O(nflow^2), with a piece holding
+// two to four points. Before, every point carried all nloc partial velocities
+// densely: 90k temps per m113 belt, and the mass matrix alone was 36k.
+//
+// alpha_p and beta_p go into the per-point expressions as PLACEHOLDER symbols,
+// so those expressions stay local. Their rates under D are placeholders too,
+// and d/dq_j holds them fixed; the chain-rule parts through them are added per
+// piece (Q0 d alpha_p/dq_j + Q1 d beta_p/dq_j in dT/dq). Each placeholder is
+// emitted as a named temp before anything that uses it.
+struct BeltLocal {
+    vector<int>   R;     // local speed indices: the hull's six, then this point's shape slots
+    vector<KVec3> Xl;    // local partial velocity, by position in R
+    vector<Kx>    wl;    // local partial angular velocity about y, by position in R
+};
+
+static void beltLocal( const BeltDesc &d, vector<KPartial> &dq, const BeltPt<Kx> &p, BeltLocal &L ) {
+    L.R.clear();
+    L.Xl.clear();
+    L.wl.clear();
+    Kx y = kc( d.y ), z0 = kc( 0.0 ), one = kc( 1.0 );
+    KVec3 hull[ 6 ] = {
+        KVec3( z0, -p.z, y ),       // e_x x r
+        KVec3( p.z, z0, -p.x ),     // e_y x r
+        KVec3( -y, p.x, z0 ),       // e_z x r
+        KVec3( one, z0, z0 ), KVec3( z0, one, z0 ), KVec3( z0, z0, one ),
+    };
+    for ( int i = 0 ; i < 6 ; i++ ) {
+        L.R.push_back( i );
+        L.Xl.push_back( hull[ i ] );
+        L.wl.push_back( i == 1 ? one : z0 );
+    }
+    for ( int k = 0 ; k < d.nshape ; k++ ) {
+        Kx dx = dq[ k ]( p.x ), dz = dq[ k ]( p.z ), dtx = dq[ k ]( p.tx ), dtz = dq[ k ]( p.tz );
+        Kx dW = dq[ k ]( p.W ), dk = dq[ k ]( p.kappa );
+        if ( kIsC( dx, 0.0 ) && kIsC( dz, 0.0 ) && kIsC( dtx, 0.0 ) && kIsC( dtz, 0.0 )
+          && kIsC( dW, 0.0 ) && kIsC( dk, 0.0 ) ) continue;
+        L.R.push_back( 7 + k );
+        L.Xl.push_back( KVec3( dx, z0, dz ) );
+        L.wl.push_back( -( p.tx * dtz - p.tz * dtx ) );    // -d(phi)/dq_k, phi the tangent angle
+    }
+}
+
+// The flow coefficients a_r(p), b_r(p) of every piece, over all local speeds
+// (zero for the hull), and the flow velocities alpha_p, beta_p they give.
+struct BeltFlow {
+    vector<vector<Kx>> a, b;      // [ piece ][ local speed ]
+    vector<Kx> alpha, beta;       // [ piece ], real expressions in q and qd
+};
+
+static void beltFlow( const BeltDesc &d, vector<KPartial> &dq, const BeltGeo<Kx> &g,
+                      const vector<Kx> &u, BeltFlow &F ) {
+    const int nloc = 7 + d.nshape;
     const double R = d.end[ d.spr ].r;
-    vr.assign( 7 + ns, KVec3() );
-    wr.assign( 7 + ns, kc( 0.0 ) );
-    Kx y = kc( d.y );
-    vr[ 0 ] = KVec3( kc( 0.0 ), -p.z, y );       // e_x x r
-    vr[ 1 ] = KVec3( p.z, kc( 0.0 ), -p.x );     // e_y x r
-    vr[ 2 ] = KVec3( -y, p.x, kc( 0.0 ) );       // e_z x r
-    vr[ 3 ] = KVec3( kc( 1.0 ), kc( 0.0 ), kc( 0.0 ) );
-    vr[ 4 ] = KVec3( kc( 0.0 ), kc( 1.0 ), kc( 0.0 ) );
-    vr[ 5 ] = KVec3( kc( 0.0 ), kc( 0.0 ), kc( 1.0 ) );
-    vr[ 6 ] = mesh ? KVec3() : KVec3( -R * p.tx, kc( 0.0 ), -R * p.tz );
-    wr[ 1 ] = kc( 1.0 );
-    wr[ 6 ] = R * p.kappa;
-    for ( int j = 0 ; j < ns ; j++ ) {
-        Kx lj = mesh ? kc( 0.0 ) : dq[ j ]( p.ell );
-        vr[ 7 + j ] = KVec3( dq[ j ]( p.x ) - p.tx * lj, kc( 0.0 ), dq[ j ]( p.z ) - p.tz * lj );
-        Kx phij = p.tx * dq[ j ]( p.tz ) - p.tz * dq[ j ]( p.tx );
-        wr[ 7 + j ] = lj * p.kappa - phij;
+    F.a.assign( g.npiece, vector<Kx>( nloc, kc( 0.0 ) ) );
+    F.b.assign( g.npiece, vector<Kx>( nloc, kc( 0.0 ) ) );
+    F.alpha.assign( g.npiece, kc( 0.0 ) );
+    F.beta.assign( g.npiece, kc( 0.0 ) );
+    for ( int p = 0 ; p < g.npiece ; p++ ) {
+        F.a[ p ][ 6 ] = kc( -R );
+        for ( int k = 0 ; k < d.nshape ; k++ ) {
+            F.a[ p ][ 7 + k ] = -dq[ k ]( g.pieceL0[ p ] );
+            F.b[ p ][ 7 + k ] = -dq[ k ]( g.piece[ p ].len );
+        }
+        for ( int r = 6 ; r < nloc ; r++ ) {
+            F.alpha[ p ] = F.alpha[ p ] + F.a[ p ][ r ] * u[ r ];
+            F.beta[ p ]  = F.beta[ p ]  + F.b[ p ][ r ] * u[ r ];
+        }
     }
 }
 
@@ -173,91 +242,105 @@ void gen_belt_kane( FILE *f, System *sys, const vector<BeltDesc> &belts, int nbo
 
         static BeltGeo<Kx> g;
         beltPoints( d, qs.data(), &g );
+        const int np = g.npiece;
         vector<KPartial> dq;
         for ( int j = 0 ; j < ns ; j++ ) dq.emplace_back( qs[ j ] );
+        BeltFlow F;
+        beltFlow( d, dq, g, u, F );
+
+        // Placeholders for each piece's flow velocity and its rate (see the
+        // note on the factorization), and D with their rates folded in.
+        vector<Kx> Al( np ), Bt( np ), DAl( np ), DBt( np );
+        for ( int p = 0 ; p < np ; p++ ) {
+            Al[ p ]  = ksym( format( "kb{}_al{}", b, p ) );
+            Bt[ p ]  = ksym( format( "kb{}_be{}", b, p ) );
+            DAl[ p ] = ksym( format( "kb{}_dal{}", b, p ) );
+            DBt[ p ] = ksym( format( "kb{}_dbe{}", b, p ) );
+        }
         KDir D( qs, qds );
+        for ( int p = 0 ; p < np ; p++ ) { D.addRate( Al[ p ], DAl[ p ] ); D.addRate( Bt[ p ], DBt[ p ] ); }
 
-        // Everything is assembled POINT BY POINT from that point's partial
-        // velocities v_r, w_r and its velocity V = sum_r v_r u_r:
-        //
-        //   M_rs    += rho W v_r.v_s + J W w_r w_s           (Kane)
-        //   p_r     += rho W v_r.V   + J W w_r w             (momentum, M u)
-        //   D(p_r)  += D(rho W) v_r.V + rho W ( D(v_r).V + v_r.D(V) ) + (J terms)
-        //   dT/dq_j += d_j(rho W) |V|^2/2 + rho W V.d_j V + (J terms)
-        //
-        // with D the rate along the shape rates at fixed u (so D(p) = (dM/dt) u)
-        // and d_j = d/dq_j. These are exactly the derivatives of the quadrature
-        // sums, so the bias is still the exact bias of this M -- but taken
-        // per point they cost O(nloc) per point, where differentiating the
-        // assembled p_r = sum_s M_rs u_s costs O(nloc^2) per point per row:
-        // 400k nodes per belt instead of tens of thousands on m113.
+        // Lower triangle by local index; mirrored before emission.
         vector<vector<Kx>> M( nloc, vector<Kx>( nloc, kc( 0.0 ) ) );
+        auto addM = [&]( int r, int s, Kx e ) { if ( r < s ) swap( r, s ); M[ r ][ s ] = M[ r ][ s ] + e; };
         vector<Kx> pm( nloc, kc( 0.0 ) ), C( nloc, kc( 0.0 ) );
-        vector<KVec3> vr;
-        vector<Kx> wr;
-        const double R = d.end[ d.spr ].r;
-        const Kx y = kc( d.y ), sdot = -R * u[ 6 ];
+        vector<Kx> S0( np, kc( 0.0 ) ), S1( np, kc( 0.0 ) ), S2( np, kc( 0.0 ) );
+        vector<Kx> Q0( np, kc( 0.0 ) ), Q1( np, kc( 0.0 ) ), DQ0( np, kc( 0.0 ) ), DQ1( np, kc( 0.0 ) );
+        vector<vector<Kx>> C0( np, vector<Kx>( nloc, kc( 0.0 ) ) ), C1( np, vector<Kx>( nloc, kc( 0.0 ) ) );
+        const Kx y = kc( d.y );
         const KVec3 om( u[ 0 ], u[ 1 ], u[ 2 ] ), vh( u[ 3 ], u[ 4 ], u[ 5 ] );
+        BeltLocal L;
+
         for ( int k = 0 ; k < g.npt ; k++ ) {
-            const BeltPt<Kx> &p = g.pt[ k ];
-            beltPartials( d, dq, p, vr, wr );
-            Kx rw = d.rho * p.W, jw = d.jrho * p.W;
-            for ( int r = 0 ; r < nloc ; r++ ) for ( int s = 0 ; s <= r ; s++ ) {
-                Kx e = rw * kdot( vr[ r ], vr[ s ] ) + jw * ( wr[ r ] * wr[ s ] );
-                M[ r ][ s ] = M[ r ][ s ] + e;
-            }
-            // V and w in RATE form -- the same quantities as sum_r v_r u_r and
-            // sum_r w_r u_r, but built from the shape-rate derivatives
-            // D(x), D(l), D(t) of this point's own geometry. d/dq_j of
-            // an explicit sum over every speed would differentiate all nloc
-            // partial velocities for every j; in rate form d/dq_j only
-            // touches what this point's geometry actually depends on, and
-            // the upstream arc length it shares with every point of its
-            // piece is hash-consed.
-            KVec3 r( p.x, y, p.z );
-            Kx Ld = D( p.ell ), Txd = D( p.tx ), Tzd = D( p.tz );
-            KVec3 Vm( D( p.x ) - p.tx * Ld, kc( 0.0 ), D( p.z ) - p.tz * Ld );   // shape-rate part of v_rel
-            KVec3 tt( p.tx, kc( 0.0 ), p.tz );
-            Kx phid = p.tx * Tzd - p.tz * Txd;                                     // dphi/dt at fixed xi
-            KVec3 V = vh + kcross( om, r ) + Vm + sdot * tt;
-            Kx w = u[ 1 ] - phid - ( sdot - Ld ) * p.kappa;
+            const BeltPt<Kx> &pt = g.pt[ k ];
+            const int p = pt.piece;
+            const double xi = pt.xi;
+            beltLocal( d, dq, pt, L );
+            const int nl = (int)L.R.size();
+            Kx rw = d.rho * pt.W, jw = d.jrho * pt.W;
+            KVec3 r3( pt.x, y, pt.z ), tt( pt.tx, kc( 0.0 ), pt.tz );
 
-            // d/dq_j of V and w, kept: dT/dq needs them and so does D(v_r).
-            vector<KVec3> dVm( ns ), dt( ns );
-            vector<Kx> dw( ns ), dl( ns );
-            Kx VV = kdot( V, V ), w2 = w * w;
-            for ( int j = 0 ; j < ns ; j++ ) {
-                KVec3 dr( dq[ j ]( p.x ), kc( 0.0 ), dq[ j ]( p.z ) );
-                dVm[ j ] = dq[ j ]( Vm );
-                dt[ j ] = dq[ j ]( tt );
-                dl[ j ] = dq[ j ]( p.ell );
-                dw[ j ] = dq[ j ]( w );
-                KVec3 dV = kcross( om, dr ) + dVm[ j ] + sdot * dt[ j ];
-                Kx dT = 0.5 * ( dq[ j ]( rw ) * VV + dq[ j ]( jw ) * w2 )
-                      + rw * kdot( V, dV ) + jw * ( w * dw[ j ] );
-                C[ 7 + j ] = C[ 7 + j ] - dT;
+            // This point's velocity, local part plus the piece's flow.
+            KVec3 V = vh + kcross( om, r3 );
+            Kx w = kc( 0.0 );
+            for ( int i = 0 ; i < nl ; i++ ) {
+                if ( L.R[ i ] >= 7 ) V = V + u[ L.R[ i ] ] * L.Xl[ i ];
+                w = w + u[ L.R[ i ] ] * L.wl[ i ];
+            }
+            Kx Phi = Al[ p ] + xi * Bt[ p ];
+            V = V + Phi * tt;
+            w = w - Phi * pt.kappa;
+            Kx tau = 0.5 * ( rw * kdot( V, V ) + jw * ( w * w ) );
+            Kx Qd = rw * kdot( V, tt ) - jw * ( pt.kappa * w );
+
+            // Momentum (local part) and its rate; the flow part goes by piece.
+            for ( int i = 0 ; i < nl ; i++ ) {
+                int r = L.R[ i ];
+                Kx Lr = rw * kdot( V, L.Xl[ i ] ) + jw * ( w * L.wl[ i ] );
+                pm[ r ] = pm[ r ] + Lr;
+                C[ r ] = C[ r ] + D( Lr );
+            }
+            Kx DQd = D( Qd );
+            Q0[ p ] = Q0[ p ] + Qd;          Q1[ p ] = Q1[ p ] + xi * Qd;
+            DQ0[ p ] = DQ0[ p ] + DQd;       DQ1[ p ] = DQ1[ p ] + xi * DQd;
+
+            // dT/dq_j, local part (flow placeholders held fixed).
+            for ( int i = 6 ; i < nl ; i++ ) {
+                int j = L.R[ i ] - 7;
+                C[ 7 + j ] = C[ 7 + j ] - dq[ j ]( tau );
             }
 
-            // D(v_r), the rate of each partial velocity at fixed u:
-            //   hull w:    e_k x D(r)        hull v: 0       sprocket: -R D(t)
-            //   shape k:   D( dx/dq_k - t dl/dq_k )
-            //            = d/dq_k( D(x) - t D(l) ) + (dt/dq_k) D(l) - D(t) dl/dq_k
-            // the last reusing d/dq_k of Vm from above.
-            KVec3 Dr( D( p.x ), kc( 0.0 ), D( p.z ) ), Dt( Txd, kc( 0.0 ), Tzd );
-            vector<KVec3> Dvr( nloc );
-            Dvr[ 0 ] = KVec3( kc( 0.0 ), -Dr[ 2 ], kc( 0.0 ) );
-            Dvr[ 1 ] = KVec3( Dr[ 2 ], kc( 0.0 ), -Dr[ 0 ] );
-            Dvr[ 2 ] = KVec3( kc( 0.0 ), Dr[ 0 ], kc( 0.0 ) );
-            Dvr[ 6 ] = ( -R ) * Dt;
-            for ( int k = 0 ; k < ns ; k++ ) Dvr[ 7 + k ] = dVm[ k ] + Ld * dt[ k ] - dl[ k ] * Dt;
-            KVec3 DV = kcross( om, Dr ) + D( Vm ) + sdot * Dt;
-            Kx Dw = D( w ), Drw = D( rw ), Djw = D( jw );
-            for ( int rr = 0 ; rr < nloc ; rr++ ) {
-                Kx vV = kdot( vr[ rr ], V ), ww = wr[ rr ] * w;
-                pm[ rr ] = pm[ rr ] + rw * vV + jw * ww;
-                C[ rr ] = C[ rr ] + Drw * vV + rw * ( kdot( Dvr[ rr ], V ) + kdot( vr[ rr ], DV ) )
-                                  + Djw * ww + jw * ( D( wr[ rr ] ) * w + wr[ rr ] * Dw );
+            // Mass matrix: the local block, and this point's share of the
+            // piece moments.
+            for ( int i = 0 ; i < nl ; i++ ) for ( int jj = 0 ; jj <= i ; jj++ )
+                addM( L.R[ i ], L.R[ jj ], rw * kdot( L.Xl[ i ], L.Xl[ jj ] ) + jw * ( L.wl[ i ] * L.wl[ jj ] ) );
+            Kx sm = rw + jw * ( pt.kappa * pt.kappa );
+            S0[ p ] = S0[ p ] + sm;  S1[ p ] = S1[ p ] + xi * sm;  S2[ p ] = S2[ p ] + ( xi * xi ) * sm;
+            for ( int i = 0 ; i < nl ; i++ ) {
+                Kx c = rw * kdot( tt, L.Xl[ i ] ) - jw * ( pt.kappa * L.wl[ i ] );
+                C0[ p ][ L.R[ i ] ] = C0[ p ][ L.R[ i ] ] + c;
+                C1[ p ][ L.R[ i ] ] = C1[ p ][ L.R[ i ] ] + xi * c;
             }
+        }
+
+        // The per-piece assembly: flow parts of M, p, D(p) and dT/dq.
+        for ( int p = 0 ; p < np ; p++ ) {
+            const vector<Kx> &a = F.a[ p ], &bb = F.b[ p ];
+            for ( int r = 6 ; r < nloc ; r++ ) {
+                pm[ r ] = pm[ r ] + a[ r ] * Q0[ p ] + bb[ r ] * Q1[ p ];
+                C[ r ] = C[ r ] + D( a[ r ] ) * Q0[ p ] + a[ r ] * DQ0[ p ] + D( bb[ r ] ) * Q1[ p ] + bb[ r ] * DQ1[ p ];
+                for ( int s = 6 ; s <= r ; s++ )
+                    addM( r, s, a[ r ] * a[ s ] * S0[ p ] + ( a[ r ] * bb[ s ] + bb[ r ] * a[ s ] ) * S1[ p ] + bb[ r ] * bb[ s ] * S2[ p ] );
+            }
+            for ( int r = 0 ; r < nloc ; r++ ) {
+                if ( kIsC( C0[ p ][ r ], 0.0 ) && kIsC( C1[ p ][ r ], 0.0 ) ) continue;
+                for ( int s = 6 ; s < nloc ; s++ ) {
+                    Kx t = a[ s ] * C0[ p ][ r ] + bb[ s ] * C1[ p ][ r ];
+                    addM( r, s, r == s ? 2.0 * t : t );
+                }
+            }
+            for ( int j = 0 ; j < ns ; j++ )
+                C[ 7 + j ] = C[ 7 + j ] - ( dq[ j ]( F.alpha[ p ] ) * Q0[ p ] + dq[ j ]( F.beta[ p ] ) * Q1[ p ] );
         }
         for ( int r = 0 ; r < nloc ; r++ ) for ( int s = r + 1 ; s < nloc ; s++ ) M[ r ][ s ] = M[ s ][ r ];
         {
@@ -279,34 +362,45 @@ void gen_belt_kane( FILE *f, System *sys, const vector<BeltDesc> &belts, int nbo
             gb[ i ] = Rq[ 0 ][ i ] * d.g[ 0 ] + Rq[ 1 ][ i ] * d.g[ 1 ] + Rq[ 2 ][ i ] * d.g[ 2 ];
             gp = gp + d.g[ i ] * ksym( format( "q[ {} ]", d.rootQi + 4 + i ) );
         }
-        Kx V = kc( 0.0 );
+        Kx Vpot = kc( 0.0 );
         KVec3 Fh, Nh;
         for ( int k = 0 ; k < g.npt ; k++ ) {
-            const BeltPt<Kx> &p = g.pt[ k ];
-            Kx m = d.rho * p.W;
-            KVec3 r( p.x, kc( d.y ), p.z ), fw( m * gb[ 0 ], m * gb[ 1 ], m * gb[ 2 ] );
+            const BeltPt<Kx> &pt = g.pt[ k ];
+            Kx m = d.rho * pt.W;
+            KVec3 r3( pt.x, kc( d.y ), pt.z ), fw( m * gb[ 0 ], m * gb[ 1 ], m * gb[ 2 ] );
             Fh = Fh + fw;
-            Nh = Nh + kcross( r, fw );
-            V = V - m * ( gp + gb[ 0 ] * p.x + gb[ 1 ] * d.y + gb[ 2 ] * p.z );
+            Nh = Nh + kcross( r3, fw );
+            Vpot = Vpot - m * ( gp + gb[ 0 ] * pt.x + gb[ 1 ] * d.y + gb[ 2 ] * pt.z );
         }
         for ( int i = 0 ; i < 3 ; i++ ) { C[ i ] = C[ i ] - Nh[ i ]; C[ 3 + i ] = C[ 3 + i ] - Fh[ i ]; }
-        for ( int j = 0 ; j < ns ; j++ ) C[ 7 + j ] = C[ 7 + j ] + dq[ j ]( V );
+        for ( int j = 0 ; j < ns ; j++ ) C[ 7 + j ] = C[ 7 + j ] + dq[ j ]( Vpot );
 
         // Station forces: a world-frame force f is the generalized force
-        // v_r . (R^T f), with v_r the station's partial velocities for the
-        // conservative slot and the material's for the dissipative one.
+        // v_r . (R^T f). The conservative slot maps through the station
+        // (Xl_r alone), the dissipative one through the material (Xl_r +
+        // phi_r t), whose flow part is gathered by piece like the momentum's.
+        vector<Kx> Qs( nloc, kc( 0.0 ) ), F0( np, kc( 0.0 ) ), F1( np, kc( 0.0 ) );
         for ( int s = 0 ; s < d.nsta ; s++ ) {
-            BeltPt<Kx> p = beltStationPt( d, g, d.sta[ s ] );
+            BeltPt<Kx> pt = beltStationPt( d, g, d.sta[ s ] );
+            beltLocal( d, dq, pt, L );
+            KVec3 fb[ 2 ];
             for ( int half = 0 ; half < 2 ; half++ ) {
-                beltPartials( d, dq, p, vr, wr, half == 0 );
                 int slot = 6 * nbod + 6 * ( sta0 + s ) + 3 * half;
-                Kx fw[ 3 ], fb[ 3 ];
+                Kx fw[ 3 ];
                 for ( int k = 0 ; k < 3 ; k++ ) fw[ k ] = ksym( format( "fext[ {} ]", slot + k ) );
-                for ( int i = 0 ; i < 3 ; i++ ) fb[ i ] = Rq[ 0 ][ i ] * fw[ 0 ] + Rq[ 1 ][ i ] * fw[ 1 ] + Rq[ 2 ][ i ] * fw[ 2 ];
-                KVec3 fbv( fb[ 0 ], fb[ 1 ], fb[ 2 ] );
-                for ( int r = 0 ; r < nloc ; r++ ) C[ r ] = C[ r ] - kdot( vr[ r ], fbv );
+                for ( int i = 0 ; i < 3 ; i++ ) fb[ half ][ i ] = Rq[ 0 ][ i ] * fw[ 0 ] + Rq[ 1 ][ i ] * fw[ 1 ] + Rq[ 2 ][ i ] * fw[ 2 ];
             }
+            KVec3 fsum = fb[ 0 ] + fb[ 1 ];
+            for ( size_t i = 0 ; i < L.R.size() ; i++ ) Qs[ L.R[ i ] ] = Qs[ L.R[ i ] ] + kdot( L.Xl[ i ], fsum );
+            Kx ft = kdot( KVec3( pt.tx, kc( 0.0 ), pt.tz ), fb[ 1 ] );
+            F0[ pt.piece ] = F0[ pt.piece ] + ft;
+            F1[ pt.piece ] = F1[ pt.piece ] + pt.xi * ft;
         }
+        for ( int p = 0 ; p < np ; p++ ) {
+            if ( kIsC( F0[ p ], 0.0 ) && kIsC( F1[ p ], 0.0 ) ) continue;
+            for ( int r = 6 ; r < nloc ; r++ ) Qs[ r ] = Qs[ r ] + F.a[ p ][ r ] * F0[ p ] + F.b[ p ][ r ] * F1[ p ];
+        }
+        for ( int r = 0 ; r < nloc ; r++ ) C[ r ] = C[ r ] - Qs[ r ];
         sta0 += d.nsta;
 
         // Inextensibility: P(q) = L0, K = dP/dq, kful = -Kdot u - 2a K u - b^2 (P - L0).
@@ -315,13 +409,22 @@ void gen_belt_kane( FILE *f, System *sys, const vector<BeltDesc> &belts, int nbo
         for ( int j = 0 ; j < ns ; j++ ) { K[ j ] = dq[ j ]( g.P ); Ku = Ku + K[ j ] * qds[ j ]; }
         Kx kful = -D( Ku ) - twoAlpha * Ku - betaSq * ( g.P - d.L0 );
 
-        // Emit.
+        // Emit: the placeholders first, then everything that uses them.
         prln( "" );
         prln( "// ALE belt '%s' (Kane's method, src/codegen/gen_belt_kane.h): %d nodes, %d quadrature",
               d.name, d.n, g.npt );
-        prln( "// points, %d stations. Mass, bias, station forces, and the length constraint row.", d.nsta );
+        prln( "// points on %d pieces, %d stations. Mass, bias, station forces, and the length row.", np, d.nsta );
         KEmitter em( format( "kb{}_", b ) );
         int before = em.count;
+        for ( int p = 0 ; p < np ; p++ ) {
+            Kx defs[ 4 ] = { F.alpha[ p ], F.beta[ p ], D( F.alpha[ p ] ), D( F.beta[ p ] ) };
+            Kx syms[ 4 ] = { Al[ p ], Bt[ p ], DAl[ p ], DBt[ p ] };
+            for ( int i = 0 ; i < 4 ; i++ ) {
+                string e = em.emit( defs[ i ] );
+                prln( "double %s = %s;", syms[ i ].n().name.c_str(), e.c_str() );
+            }
+        }
+        int nFlow = em.count - before;
         for ( int r = 0 ; r < nloc ; r++ ) for ( int s = 0 ; s < nloc ; s++ ) {
             int gr = vi[ r ], gs = vi[ s ];
             if ( gr < gs || kIsC( M[ r ][ s ], 0.0 ) ) continue;
@@ -330,18 +433,18 @@ void gen_belt_kane( FILE *f, System *sys, const vector<BeltDesc> &belts, int nbo
             auto it = sys->Hbelt.find( key );
             sys->Hbelt[ key ] = it == sys->Hbelt.end() ? name : addTerms( it->second, name );
         }
-        int nM = em.count - before;
+        int nM = em.count - before - nFlow;
         for ( int r = 0 ; r < nloc ; r++ ) {
             if ( kIsC( C[ r ], 0.0 ) ) continue;
             sys->Cbelt[ vi[ r ] ] = addTerms( sys->Cbelt[ vi[ r ] ], em.emit( C[ r ] ) );
         }
-        int nC = em.count - before - nM;
+        int nC = em.count - before - nFlow - nM;
         vector<string> row( sys->nv, "0"s );
         for ( int j = 0 ; j < ns ; j++ ) if ( !kIsC( K[ j ], 0.0 ) ) row[ d.shapeVi[ j ] ] = em.emit( K[ j ] );
         sys->beltK.push_back( row );
         sys->beltKful.push_back( em.emit( kful ) );
-        prln( "// (%d temps: %d mass matrix, %d bias and station forces, %d length row)",
-              em.count - before, nM, nC, em.count - before - nM - nC );
+        prln( "// (%d temps: %d flow, %d mass matrix, %d bias and station forces, %d length row)",
+              em.count - before, nFlow, nM, nC, em.count - before - nFlow - nM - nC );
     }
 }
 
@@ -372,17 +475,19 @@ void gen_belt_stations( FILE *f, const vector<BeltDesc> &belts ) {
         beltPoints( d, qs.data(), &g );
         vector<KPartial> dq;
         for ( int j = 0 ; j < d.nshape ; j++ ) dq.emplace_back( qs[ j ] );
+        BeltFlow F;
+        beltFlow( d, dq, g, u, F );
         Kx Rq[ 3 ][ 3 ];
         beltHullR( d, Rq );
         KEmitter em( format( "ks{}_", b ) );
+        BeltLocal L;
         for ( int s = 0 ; s < d.nsta ; s++ ) {
-            BeltPt<Kx> p = beltStationPt( d, g, d.sta[ s ] );
-            vector<KVec3> vr;
-            vector<Kx> wr;
-            beltPartials( d, dq, p, vr, wr );
+            BeltPt<Kx> pt = beltStationPt( d, g, d.sta[ s ] );
+            beltLocal( d, dq, pt, L );
             KVec3 v;
-            for ( size_t r = 0 ; r < vr.size() ; r++ ) v = v + u[ r ] * vr[ r ];
-            Kx rl[ 3 ] = { p.x, kc( d.y ), p.z };
+            for ( size_t i = 0 ; i < L.R.size() ; i++ ) v = v + u[ L.R[ i ] ] * L.Xl[ i ];
+            v = v + ( F.alpha[ pt.piece ] + pt.xi * F.beta[ pt.piece ] ) * KVec3( pt.tx, kc( 0.0 ), pt.tz );
+            Kx rl[ 3 ] = { pt.x, kc( d.y ), pt.z };
             for ( int i = 0 ; i < 3 ; i++ ) {
                 Kx pw = ksym( format( "q[ {} ]", d.rootQi + 4 + i ) ) + Rq[ i ][ 0 ] * rl[ 0 ] + Rq[ i ][ 1 ] * rl[ 1 ] + Rq[ i ][ 2 ] * rl[ 2 ];
                 Kx vw = Rq[ i ][ 0 ] * v[ 0 ] + Rq[ i ][ 1 ] * v[ 1 ] + Rq[ i ][ 2 ] * v[ 2 ];

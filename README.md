@@ -1749,23 +1749,50 @@ paid for -- the unpowered `track_min_ale` accelerated forward at 0.02 m/s^2.
 
 | | m113 (shoes) | m113_ale |
 | --- | ---: | ---: |
-| `fwd_dyn_crba` | 158 us | 109 us |
-| full step on flat ground | ~175 us at dt 1.87e-4 | 131 us at dt 1.87e-4 (1.43x real time) |
-| half-round, 1500 N.m, 8 s | crosses, +16.0 m, rises 0.29 m | crosses, +20.7 m, rises 0.38 m |
+| `fwd_dyn_crba` | 158 us | 42 us |
+| full step on flat ground | ~175 us at dt 1.87e-4 | 54 us at dt 1.87e-4 (3.5x real time) |
+| half-round, 1500 N.m, 8 s | crosses, +16.0 m, rises 0.29 m | crosses, +20.5 m, rises 0.37 m (2.7x real time) |
 | 0.3 m step, 1500 N.m | climbs, +4.92 m | **stalls** on the lip; climbs at 3000 N.m |
 
-Flat settle carries the weight to 0.12% (`track_min_ale` 0.00%).
+Flat settle carries the weight to 0.11% (`track_min_ale` 0.00%).
+`track_min_ale` is 9.2 us per call, against the 16-shoe `track_min`'s 2.5 us:
+a band that small has too few shoes for the belt to save anything.
+
+**Making the belt cheap** took three changes, each measured on `m113_ale`
+(temps per belt, `fwd_dyn_crba` per call):
+
+| | temps | per call |
+| --- | ---: | ---: |
+| first working version, per point, dense in every speed | 90.8k | 113 us |
+| factored by piece (below) | 69.4k | 85 us |
+| two Gauss points per Hermite span instead of four | 43.2k | 42 us |
+
+The factorization rests on locality. A quadrature point's geometry depends on
+only the few shape coordinates around it; every other coordinate reaches it
+through its arc length, `ell = pieceL0[p] + xi * len[p]`, alone. So each
+partial velocity is a local part plus `phi_r t` with `phi_r = a_r(p) + xi
+b_r(p)` constant over a piece, and everything dense in the shape coordinates
+-- the flow block of the mass matrix, the momentum along the tangent, the flow
+part of the station forces -- becomes a few moments in `xi` per piece, while
+per point the work is only the hull's six speeds and that point's local
+coordinates. The pieces' flow speeds enter the per-point expressions as
+placeholder symbols, emitted as named temps once, which is what keeps those
+expressions local. See the note in `gen_belt_kane.h`.
+
+Halving the Hermite points then halved the time again (runtime fell faster than
+the temp count: past a certain size it is instruction-cache bound, as `m113`'s
+own 74k-line function is). The spans are near-straight and two points are exact
+for cubics; the span length uses the same rule, so the mass elements still sum
+exactly to the belt length. Both belt models now run on the default 1 MB stack,
+optimized or not, and build.bat no longer links them with `/STACK`.
 
 **Open, and why.**
 
-- **Not yet the speedup it should be.** Arc length couples every quadrature
-  point to every upstream shape coordinate, so the belt's mass matrix and bias
-  are dense in the shape coordinates at every point: ~89k temps per m113 belt,
-  more than a default 1 MB stack holds (build.bat links with `/STACK`). The
-  levers not yet pulled are assembling by piece moments instead of per point,
-  fewer Gauss points on the Hermite spans, and one function per belt. The
-  step is set by the road-wheel face stiffness against a shoe's worth of belt,
-  `2*pi*sqrt(rho*pitch/kn)/90` -- the same 1.87e-4 the shoe band gets.
+- **The step is set by the wheels, not the belt.** dt comes from the road-wheel
+  face stiffness against a shoe's worth of belt, `2*pi*sqrt(rho*pitch/kn)/90`
+  -- the same 1.87e-4 the shoe band gets -- so the belt's whole gain is in the
+  cost per step. The remaining per-belt cost is mostly the bias's local second
+  derivatives of geometry, one set per quadrature point.
 - **The step needs twice the torque.** Stations cover the lower run only, so
   the belt wrapped round the sprocket, which meets a step face first, has no
   contact; the shoe band's wrap shoes do.

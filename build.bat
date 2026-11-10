@@ -183,8 +183,6 @@ rem ---------------------------------------------------------------------------
 rem valale <name>: a model with ALE belts. Generate it and check it against
 rem src\belt\belt_validate.cpp -- the dense tree plus each belt's numeric
 rem reference -- instead of src\validate, whose dense reference has no belt.
-rem The belt code is long straight-line code with tens of thousands of temps
-rem per belt, more than the default 1 MB stack holds, hence /STACK.
 rem src\sim\main.c and src\bench do not handle belts; belt_sim does.
 rem ---------------------------------------------------------------------------
 :valale
@@ -196,7 +194,7 @@ if errorlevel 1 (
     popd
     exit /b 1
 )
-cl /nologo /O2 /EHsc /std:c++20 /Febelt_validate_%1.exe /Fo"%BUILD%\\" "%SRC%\belt\belt_validate.cpp" "%BUILD%\dynamics_%1.c" /link /STACK:33554432
+cl /nologo /O2 /EHsc /std:c++20 /Febelt_validate_%1.exe /Fo"%BUILD%\\" "%SRC%\belt\belt_validate.cpp" "%BUILD%\dynamics_%1.c"
 if errorlevel 1 (
     echo Belt validation build failed for %1.
     popd
@@ -211,7 +209,7 @@ if errorlevel 1 (
 rem Belt contact in the loop (src\sim\belt_sim.c): settle on the model's own
 rem ground, the load must carry the weight and the unpowered hull stay put.
 rem Links the dynamics object the validation build just compiled.
-cl /nologo /O2 /std:c17 /Febelt_sim_%1.exe /Fo"%BUILD%\\" "%SRC%\sim\belt_sim.c" "%BUILD%\dynamics_%1.obj" /link /STACK:33554432
+cl /nologo /O2 /std:c17 /Febelt_sim_%1.exe /Fo"%BUILD%\\" "%SRC%\sim\belt_sim.c" "%BUILD%\dynamics_%1.obj"
 if errorlevel 1 (
     echo Belt sim build failed for %1.
     popd

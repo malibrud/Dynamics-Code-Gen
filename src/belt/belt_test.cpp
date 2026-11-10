@@ -329,7 +329,13 @@ static State initialState( const BeltDesc &d, bool holdHull ) {
     }
     s.qd[ 6 ] = 6.0;                                  // belt at 1.5 m/s
     s.qd[ 7 ] = 0.2;                                  // carrier
-    for ( int k = 0 ; k < d.n ; k++ ) s.qd[ 8 + k ] = 0.3 * sin( 1.7 * k + 0.4 );
+    // Node rates small enough that the free nodes -- nothing holds them here,
+    // there is no contact and no length constraint -- stay inside the belt's
+    // valid geometry for the whole run. At 0.3 m/s the hull-free run lifted the
+    // last node to within one radius of the idler's center by t = 0.19 s,
+    // where the tangent from node to pulley stops existing and the run went
+    // NaN: a test running off its own geometry, not an error in the dynamics.
+    for ( int k = 0 ; k < d.n ; k++ ) s.qd[ 8 + k ] = 0.1 * sin( 1.7 * k + 0.4 );
     return s;
 }
 
