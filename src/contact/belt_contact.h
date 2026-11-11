@@ -27,13 +27,30 @@
 // THE LAWS are point laws at each station, weighted by the station's share of
 // belt length so that per-length stiffness matches the shoe band's:
 //
-//   ground  gndPointForceA (ground_contact.h), unchanged, on the PIN LINE point
-//           against the terrain offset outward by the pad depth -- the point
+//   ground  gndPointForceA (ground_contact.h), unchanged, on the PIN LINE
+//           against the terrain offset outward by the pad depth -- each point
 //           is moved toward the terrain by that depth along the terrain normal
 //           first. Four corner-equivalents per pitch of belt, the shoe band's
 //           own unit, so the ground's kn, mEff and mImpulse mean what they mean
 //           there. Regularized friction only: anchored friction stores where a
 //           MATERIAL point stuck, and a station is not one.
+//
+//           SAMPLED ALONG THE CHORDS BETWEEN STATIONS, not at the stations.
+//           A point pushed against an offset terrain is a bead of the pad's
+//           depth, and stations are a string of them 8 to 13 cm apart: a
+//           step's lip pokes between two beads, the lower one meets the
+//           vertical FACE, and its normal force is horizontal -- straight
+//           against the drive, with no lift in it. m113_ale stalled on a
+//           0.3 m step that way at twice the torque the shoe band needs, one
+//           station pressed 2 mm into the face carrying the whole tractive
+//           effort. So the ground law runs at samples no more than hSub apart
+//           on each chord (position and material velocity interpolated
+//           linearly, the force shared between the chord's two stations by
+//           the same weights), which makes the belt a capsule chain: the lip
+//           rides a straight edge and its normal turns smoothly. The samples
+//           are linear in the station positions, so their potential is still
+//           a potential in the generated code's coordinates. It is the shoe
+//           band's pad grid (--pad 9 2 on the same step) for the same reason.
 //   wheel   the pin line against the wheel's circle grown by the running
 //           face's offset, in the wheel's plane: penetration delta along the
 //           radius, f = k delta + c ramp(delta) delta_dot, k = kn * ds/pitch
@@ -65,15 +82,25 @@ typedef struct {
     // non-conservative by changing with the shape.
     double ds[ BELT_MAX_STA ];
     int    nsta;
+    // Ground samples: at most hSub apart along each chord from station s to
+    // s + 1 (0 = an eighth of the belt's pitch). seg is that chord's design
+    // length and nsub its sample count; both 0 on a belt's last station.
+    double hSub;
+    double seg[ BELT_MAX_STA ];
+    int    nsub[ BELT_MAX_STA ];
 } BeltContactParams;
 
 typedef struct {
     double fGround[ 3 ];   // total ground force on the belts, world
     double gWorst;         // deepest ground penetration (pad face)
-    int    nGround;        // stations on the ground
+    int    nGround;        // ground samples carrying load
     double fWheel;         // total wheel-belt normal load
     double dWorst;         // deepest wheel-into-belt penetration
     int    nWheel;         // station-wheel pairs in contact
+    // Power of the dissipative parts, W, each <= 0: what the ground's damper
+    // and friction take from the belt material, and what the wheel dampers
+    // and rim friction take from the belt-wheel pair.
+    double pGround, pWheel;
 } BeltContactStats;
 
 static void beltContactDefaults( const Model *mdl, BeltContactParams *p ) {
@@ -102,9 +129,34 @@ static void beltContactSpacing( const Model *mdl, BeltContactParams *p, const do
                 ds += 0.5 * sqrt( ( a[0]-c[0] )*( a[0]-c[0] ) + ( a[1]-c[1] )*( a[1]-c[1] ) + ( a[2]-c[2] )*( a[2]-c[2] ) );
             }
             p->ds[ s0 + s ] = ds;
+            p->seg[ s0 + s ] = 0;
+            p->nsub[ s0 + s ] = 0;
+            if ( s + 1 < n ) {
+                const double *a = pos + 3 * ( s0 + s ), *c = a + 3;
+                double L = sqrt( ( a[0]-c[0] )*( a[0]-c[0] ) + ( a[1]-c[1] )*( a[1]-c[1] ) + ( a[2]-c[2] )*( a[2]-c[2] ) );
+                double h = p->hSub > 0 ? p->hSub : mdl->belt[ b ].pitch / 8.0;
+                int m = (int)ceil( L / h - 1e-9 );
+                p->seg[ s0 + s ] = L;
+                p->nsub[ s0 + s ] = m < 1 ? 1 : m;
+            }
         }
         s0 += n;
     }
+}
+
+// Ground sample j of the chord from station s (an index into the whole station
+// list) to s + 1: its pin-line point, its material velocity and the fraction
+// lam of the way along. Returns its weight in corner-equivalents.
+static double beltGroundSample( const BeltContactParams *bp, double pitch, const double *pos, const double *vel,
+                                int s, int j, double p[3], double u[3], double *lam ) {
+    const int m = bp->nsub[ s ];
+    const double l = ( j + 0.5 ) / m;
+    for ( int k = 0 ; k < 3 ; k++ ) {
+        p[k] = ( 1.0 - l ) * pos[ 3 * s + k ] + l * pos[ 3 * s + 3 + k ];
+        u[k] = ( 1.0 - l ) * vel[ 3 * s + k ] + l * vel[ 3 * s + 3 + k ];
+    }
+    *lam = l;
+    return 4.0 * ( bp->seg[ s ] / m ) / pitch;
 }
 
 // A body's origin, rotation (E: body from base) and the world velocity of a
@@ -146,30 +198,54 @@ static void beltContactFext( const Model *mdl, const BeltContactParams *bp, cons
         const int n = mb->d.nsta;
         const double hPad = -mb->padZ;                      // pad face below the pin line
         const double hRun = mb->padZ + mb->thickness;       // running face above it
+
+        // --- ground: samples along the chords between stations -------------
+        // A chord is skipped when neither end is near enough for any point of
+        // it to touch: d is 1-Lipschitz, and no sample is more than half the
+        // chord from the nearer end.
+        if ( mb->hasPad && mdl->ground.has ) {
+            double dPrev = 1e30, nrm[3];
+            for ( int s = 0 ; s < n ; s++ ) {
+                const double *p0 = pos + 3 * ( s0 + s );
+                double dHere = 1e30;
+                if ( !terrainSdf( &mdl->ground.terrain, p0, &dHere, nrm ) ) dHere = 1e30;
+                if ( s > 0 ) {
+                    const int sg = s0 + s - 1;
+                    const double *pa = p0 - 3;
+                    double chord = sqrt( ( p0[0]-pa[0] )*( p0[0]-pa[0] ) + ( p0[1]-pa[1] )*( p0[1]-pa[1] )
+                                       + ( p0[2]-pa[2] )*( p0[2]-pa[2] ) );
+                    if ( fmin( dPrev, dHere ) - 0.5 * chord < hPad ) {
+                        double *f = fsta + 6 * sg;         // this station's two slots, then the next one's
+                        for ( int j = 0 ; j < bp->nsub[ sg ] ; j++ ) {
+                            double p[3], u[3], lam, d;
+                            double w = beltGroundSample( bp, mb->pitch, pos, vel, sg, j, p, u, &lam );
+                            if ( !terrainSdf( &mdl->ground.terrain, p, &d, nrm ) || d >= hPad ) continue;
+                            GndPointForce g;
+                            memset( &g, 0, sizeof g );
+                            if ( !gndPointLawA( gp, &mdl->ground, hPad - d, nrm, p, u, w, NULL, &g ) ) continue;
+                            for ( int k = 0 ; k < 3 ; k++ ) {
+                                double fe = g.fElast[k], fd = g.f[k] - g.fElast[k];
+                                f[k]      += ( 1.0 - lam ) * fe;
+                                f[3 + k]  += ( 1.0 - lam ) * fd;
+                                f[6 + k]  += lam * fe;
+                                f[9 + k]  += lam * fd;
+                                S.fGround[k] += g.f[k];
+                                S.pGround += fd * u[k];
+                            }
+                            if ( g.g > S.gWorst ) S.gWorst = g.g;
+                            if ( g.fN > 0 ) S.nGround++;
+                        }
+                    }
+                }
+                dPrev = dHere;
+            }
+        }
+
         for ( int s = 0 ; s < n ; s++ ) {
             const double *p = pos + 3 * ( s0 + s ), *u = vel + 3 * ( s0 + s );
             double *f = fsta + 6 * ( s0 + s );         // [0..2] elastic, [3..5] dissipative
             const double ds = bp->ds[ s0 + s ];
             const double mSta = mb->d.rho * ds;
-
-            // --- ground ---------------------------------------------------
-            if ( mb->hasPad && mdl->ground.has ) {
-                double d, nrm[3];
-                if ( terrainSdf( &mdl->ground.terrain, p, &d, nrm ) && d < hPad + 0.05 ) {
-                    double pp[3];
-                    for ( int k = 0 ; k < 3 ; k++ ) pp[k] = p[k] - hPad * nrm[k];
-                    GndPointForce g;
-                    if ( gndPointForceA( gp, &mdl->ground, pp, u, 4.0 * ds / mb->pitch, NULL, &g ) ) {
-                        for ( int k = 0 ; k < 3 ; k++ ) {
-                            f[k]     += g.fElast[k];
-                            f[3 + k] += g.f[k] - g.fElast[k];
-                            S.fGround[k] += g.f[k];
-                        }
-                        if ( g.g > S.gWorst ) S.gWorst = g.g;
-                        if ( g.fN > 0 ) S.nGround++;
-                    }
-                }
-            }
 
             // --- road wheels ----------------------------------------------
             for ( int w = 0 ; w < mb->nwheel ; w++ ) {
@@ -210,6 +286,7 @@ static void beltContactFext( const Model *mdl, const BeltContactParams *bp, cons
                     double fe = k_ * delta * nr[k];          // the elastic part
                     f[k]     += fe;
                     f[3 + k] += ff[k] - fe;
+                    S.pWheel += ( ff[k] - fe ) * ur[k];
                 }
                 beltAddBodyForce( fext, wb, p, fr );
                 S.fWheel += fn;

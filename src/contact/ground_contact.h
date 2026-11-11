@@ -379,18 +379,15 @@ static void gndAnchorFriction( const GroundContactParams *prm, double kt, double
     for ( int k = 0 ; k < 3 ; k++ ) f[k] = ft[k];
 }
 
-static int gndPointForceA( const GroundContactParams *prm, const ModelGround *gnd,
-                           const double p[3], const double u[3], double w, GndAnchor *an,
-                           GndPointForce *out ) {
-    memset( out, 0, sizeof *out );
-
-    double d, n[3];
-    if ( !terrainSdf( &gnd->terrain, p, &d, n ) ) {
-        if ( an ) an->on = 0;
-        return 0;
-    }
-
-    double g = -d;
+// The law itself, given the penetration g and the unit normal n it is the
+// gradient of -- for a caller whose contact surface is not the point's own
+// distance to the terrain (belt_contact.h: a pin line against the terrain
+// grown by the pad depth, g = depth - d(p), which is an exact potential in p
+// where "d at the point moved in by the depth" stops being one). out must be
+// zeroed by the caller; p is used only by anchored friction.
+static int gndPointLawA( const GroundContactParams *prm, const ModelGround *gnd,
+                         double g, const double n[3], const double p[3], const double u[3],
+                         double w, GndAnchor *an, GndPointForce *out ) {
     out->g = g;
     if ( g <= 0 ) {                              // one-sided; no gate needed
         if ( an ) an->on = 0;
@@ -444,6 +441,19 @@ static int gndPointForceA( const GroundContactParams *prm, const ModelGround *gn
         for ( int k = 0 ; k < 3 ; k++ ) out->f[k] += sc * ut[k];
     }
     return 1;
+}
+
+static int gndPointForceA( const GroundContactParams *prm, const ModelGround *gnd,
+                           const double p[3], const double u[3], double w, GndAnchor *an,
+                           GndPointForce *out ) {
+    memset( out, 0, sizeof *out );
+
+    double d, n[3];
+    if ( !terrainSdf( &gnd->terrain, p, &d, n ) ) {
+        if ( an ) an->on = 0;
+        return 0;
+    }
+    return gndPointLawA( prm, gnd, -d, n, p, u, w, an, out );
 }
 
 // The stateless form: regularized Coulomb whatever prm->anchors says, which is

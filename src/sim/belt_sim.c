@@ -55,19 +55,74 @@ static double hullPitchDeg( const double *Q ) {
     return atan2( R[2][0], R[0][0] ) * 180.0 / M_PI;
 }
 
+// The belts' own mechanical energy, ESTIMATED from the station export: the
+// material's kinetic energy and gravity potential on the chords between
+// stations, and the upper run -- which has no stations -- as the straight line
+// from the last station to the first, its material speed the mean of theirs.
+// No rotary inertia. Good to a few percent of the belt's share, which is all
+// an audit of where the drive's work went needs; the exact T and V live in
+// src/belt/belt_ref.hpp, in C++.
+static double beltEnergyEstimate( const Model *m, const double *pos, const double *vel ) {
+    double e = 0;
+    int s0 = 0;
+    for ( int b = 0 ; b < m->nbelt ; b++ ) {
+        const int n = m->belt[ b ].d.nsta;
+        const double rho = m->belt[ b ].d.rho;
+        for ( int s = 0 ; s < n ; s++ ) {
+            const double *a = pos + 3 * ( s0 + s ), *c = pos + 3 * ( s0 + ( s + 1 ) % n );
+            const double *ua = vel + 3 * ( s0 + s ), *uc = vel + 3 * ( s0 + ( s + 1 ) % n );
+            double L = 0, v2 = 0, gp = 0;
+            for ( int k = 0 ; k < 3 ; k++ ) {
+                L  += ( c[k] - a[k] ) * ( c[k] - a[k] );
+                v2 += 0.5 * ( ua[k]*ua[k] + uc[k]*uc[k] );
+                gp += 0.5 * ( a[k] + c[k] ) * m->gravity[k];
+            }
+            L = sqrt( L );
+            e += rho * L * ( 0.5 * v2 - gp );
+        }
+        s0 += n;
+    }
+    return e;
+}
+
+// Power the model's own dampers take, W (>= 0): c * rate^2 on every element,
+// a TSDA's rate by differencing its length against the last call's.
+static double elementDamping( const Model *m, const double *qd_, double Xa_[][6][6], double *lenPrev, double dt, int first ) {
+    double pw = 0;
+    for ( int e = 0 ; e < m->nelem ; e++ ) {
+        const ModelElem *el = &m->elem[ e ];
+        if ( el->type == ELEM_TSDA ) {
+            double p1[3], p2[3];
+            simPoiWorld( &m->poi[ el->poi1 ], Xa_, p1 );
+            simPoiWorld( &m->poi[ el->poi2 ], Xa_, p2 );
+            double l = sqrt( ( p2[0]-p1[0] )*( p2[0]-p1[0] ) + ( p2[1]-p1[1] )*( p2[1]-p1[1] ) + ( p2[2]-p1[2] )*( p2[2]-p1[2] ) );
+            double r = first ? 0 : ( l - lenPrev[ e ] ) / dt;
+            lenPrev[ e ] = l;
+            pw += el->c * r * r;
+        } else {
+            double r = qd_[ m->vidx[ el->joint ] ];
+            pw += el->c * r * r;
+        }
+    }
+    return pw;
+}
+
 int main( int argc, char **argv ) {
     if ( argc < 2 ) {
         fprintf( stderr, "usage: belt_sim <model.mech> [--time <s>] [--ground <file>] [--drive <N.m>] [--dt <s>]\n" );
         return 1;
     }
     const char *path = argv[ 1 ], *groundPath = 0;
-    double tEnd = 3.0, drive = 0.0, dtOverride = 0.0;
-    int gate = 1;
+    double tEnd = 3.0, drive = 0.0, dtOverride = 0.0, hSub = 0.0, tPrint = 0.5;
+    int gate = 1, dumpSta = 0;
     for ( int i = 2 ; i < argc ; i++ ) {
         if      ( !strcmp( argv[i], "--time" )   && i + 1 < argc ) { tEnd = atof( argv[ ++i ] ); gate = 0; }
         else if ( !strcmp( argv[i], "--ground" ) && i + 1 < argc ) { groundPath = argv[ ++i ]; gate = 0; }
         else if ( !strcmp( argv[i], "--drive" )  && i + 1 < argc ) { drive = atof( argv[ ++i ] ); gate = 0; }
         else if ( !strcmp( argv[i], "--dt" )     && i + 1 < argc ) { dtOverride = atof( argv[ ++i ] ); }
+        else if ( !strcmp( argv[i], "--contacts" ) ) { dumpSta = 1; }
+        else if ( !strcmp( argv[i], "--print" )  && i + 1 < argc ) { tPrint = atof( argv[ ++i ] ); }
+        else if ( !strcmp( argv[i], "--hsub" )   && i + 1 < argc ) { hSub = atof( argv[ ++i ] ); }
         else { fprintf( stderr, "belt_sim: unknown option '%s'\n", argv[i] ); return 1; }
     }
 
@@ -113,6 +168,7 @@ int main( int argc, char **argv ) {
         fprintf( stderr, "belt_sim: %d stations in the model, %d in the generated code\n", bp.nsta, fwd_dyn_belt_nsta );
         return 1;
     }
+    bp.hSub = hSub;
     fwd_dyn_belt_stations( q, qd, pos, vel );
     beltContactSpacing( &mdl, &bp, pos );
 
@@ -142,10 +198,14 @@ int main( int argc, char **argv ) {
     const double x0 = q[ hullQi + 4 ], z0 = q[ hullQi + 6 ];
 
     const int nsteps = (int)( tEnd / dt + 0.5 );
-    const int every = (int)( 0.5 / dt + 0.5 );
+    const int every = (int)( tPrint / dt + 0.5 );
     const int nf = 6 * mdl.nbod + 6 * bp.nsta;
     BeltContactStats st;
     double fzSum = 0, gWorst = 0, dWorst = 0, zMax = -1e30, xMax = -1e30, xLate = 0;
+    double wDrive = 0, wGround = 0, wWheel = 0, wElem = 0;
+    static double lenPrev[ MODEL_MAX_ELEM ];
+    fwd_dyn_belt_stations( q, qd, pos, vel );
+    const double eTree0 = simEnergy( &mdl, q, qd ), eBelt0 = beltEnergyEstimate( &mdl, pos, vel );
     int fzN = 0, bad = 0;
     LARGE_INTEGER fq, t0, t1;
     QueryPerformanceFrequency( &fq );
@@ -157,6 +217,10 @@ int main( int argc, char **argv ) {
         memset( fext, 0, nf * sizeof *fext );
         beltContactFext( &mdl, &bp, &gp, Xa, vb, pos, vel, fext, &st );
         fwd_dyn_crba( q, qd, tau, fext, act, qdd );
+        for ( int b = 0 ; b < mdl.nbelt ; b++ ) wDrive += dt * drive * ( qd[ mdl.belt[ b ].d.sprVi ] + 0.5 * dt * qdd[ mdl.belt[ b ].d.sprVi ] );
+        wGround += dt * st.pGround;
+        wWheel  += dt * st.pWheel;
+        wElem   -= dt * elementDamping( &mdl, qd, Xa, lenPrev, dt, s == 1 );
         simKick( &mdl, qd, qdd, dt );
         simDrift( &mdl, q, qd, 0.5 * dt );
 
@@ -171,12 +235,17 @@ int main( int argc, char **argv ) {
         if ( s == (int)( ( tEnd - 2.0 ) / dt + 0.5 ) ) xLate = q[ hullQi + 4 ];
         if ( s % every == 0 || s == nsteps ) {
             double wmin = 1e30, wmax = -1e30;
+            fwd_dyn_belt_stations( q, qd, pos, vel );
+            const double eBeltNow = beltEnergyEstimate( &mdl, pos, vel );
             for ( int k = mdl.nqTree ; k < mdl.nq ; k++ ) { wmin = fmin( wmin, q[k] ); wmax = fmax( wmax, q[k] ); }
             printf( "  t %5.2f  hull x %+8.4f z %+8.4f pitch %+6.2f deg  vx %+6.3f  sprocket %+7.2f rad/s  "
-                    "ground %6.4f W on %2d sta  wheels %8.0f N  pad %5.1f mm  wheel %5.1f mm  nodes [%+.3f, %+.3f]\n",
+                    "ground %6.4f W on %3d pts  wheels %8.0f N  pad %5.1f mm  wheel %5.1f mm  nodes [%+.3f, %+.3f]"
+                    "  work: drive %+8.0f ground %+8.0f wheels %+8.0f dampers %+8.0f J, energy: tree %+8.0f belt %+8.0f J, unaccounted %+8.0f J\n",
                     t, q[ hullQi + 4 ] - x0, q[ hullQi + 6 ] - z0, hullPitchDeg( q + hullQi ), qd[ mdl.belt[ 0 ].d.rootVi + 3 ],
                     qd[ mdl.belt[ 0 ].d.sprVi ], st.fGround[ 2 ] / W, st.nGround, st.fWheel,
-                    1e3 * st.gWorst, 1e3 * st.dWorst, wmin, wmax );
+                    1e3 * st.gWorst, 1e3 * st.dWorst, wmin, wmax, wDrive, wGround, wWheel, wElem,
+                    simEnergy( &mdl, q, qd ) - eTree0, eBeltNow - eBelt0,
+                    wDrive + wGround + wWheel + wElem - ( simEnergy( &mdl, q, qd ) - eTree0 ) - ( eBeltNow - eBelt0 ) );
         }
     }
     QueryPerformanceCounter( &t1 );
@@ -184,6 +253,26 @@ int main( int argc, char **argv ) {
     printf( "belt_sim: %.1f us/step, %.2fx real time (dt %.3e s)\n", us, dt * 1e6 / us, dt );
     printf( "belt_sim: hull rose %.4f m at most, went %.3f m forward at most; deepest pad %.1f mm, deepest wheel %.1f mm\n",
             zMax - z0, xMax - x0, 1e3 * gWorst, 1e3 * dWorst );
+    if ( dumpSta ) {
+        // The last step's ground contacts on the first belt, recomputed without
+        // the wheels' share of the station slots.
+        const ModelBelt *mb = &mdl.belt[ 0 ];
+        const double hPad = -mb->padZ;
+        printf( "belt_sim: belt 0 ground contacts at the end (station.sample, x, z, normal, depth mm, elastic fx fz, other fx fz):\n" );
+        for ( int s2 = 0 ; s2 + 1 < mb->d.nsta ; s2++ ) {
+            for ( int j = 0 ; j < bp.nsub[ s2 ] ; j++ ) {
+                double p[3], u[3], lam, d, nrm[3];
+                double w = beltGroundSample( &bp, mb->pitch, pos, vel, s2, j, p, u, &lam );
+                if ( !terrainSdf( &mdl.ground.terrain, p, &d, nrm ) || d >= hPad ) continue;
+                GndPointForce g;
+                memset( &g, 0, sizeof g );
+                if ( !gndPointLawA( &gp, &mdl.ground, hPad - d, nrm, p, u, w, NULL, &g ) ) continue;
+                printf( "    %3d.%02d  x %+8.4f z %+8.4f  n (%+.3f, %+.3f)  %6.2f mm  elastic %+9.0f %+9.0f  other %+9.0f %+9.0f  u (%+.3f, %+.3f)\n",
+                        s2, j, p[0], p[2], nrm[0], nrm[2], 1e3 * g.g, g.fElast[0], g.fElast[2],
+                        g.f[0] - g.fElast[0], g.f[2] - g.fElast[2], u[0], u[2] );
+            }
+        }
+    }
     if ( !gate ) return bad;
 
     double fz = fzN ? fzSum / fzN : 0;
