@@ -28,6 +28,13 @@
 # the band and the vehicle hung on the lip. The wheel is now carried by a contact
 # patch integrated along the band, which rests it on the joint. See README,
 # "Profile terrain".
+#
+# The ALE belt climbs it on the same torque (build.bat runs this as a gate):
+#
+#   belt_sim_m113_ale.exe ..\models\m113_ale.mech --ground ..\models\courses\step.ground --drive 1500 --time 8 --reach 5
+#
+# hull +10.1 m in 8 s, energy ledger closed to 0.04%. It stalls at 1400 N.m,
+# as the shoe band does at 1250. See README, "ALE belts".
 
 ground
 profile

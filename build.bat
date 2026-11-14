@@ -221,5 +221,17 @@ if errorlevel 1 (
     popd
     exit /b 1
 )
+rem m113_ale must also climb the 0.3 m step on the torque the shoe band needs,
+rem 1500 N.m, with its energy ledger closed. It stalled there until the ground
+rem law was sampled along the belt and the pad offset made an exact potential
+rem (src\contact\belt_contact.h); either regression stops it on the lip.
+if /i "%1"=="m113_ale" (
+    "%BUILD%\belt_sim_%1.exe" "%ROOT%models\%1.mech" --ground "%ROOT%models\courses\step.ground" --drive 1500 --time 8 --print 2 --reach 5
+    if errorlevel 1 (
+        echo BELT STEP CLIMB FAILED for %1.
+        popd
+        exit /b 1
+    )
+)
 popd
 exit /b 0

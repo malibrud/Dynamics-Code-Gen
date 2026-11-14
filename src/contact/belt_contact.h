@@ -101,6 +101,7 @@ typedef struct {
     // and friction take from the belt material, and what the wheel dampers
     // and rim friction take from the belt-wheel pair.
     double pGround, pWheel;
+    double uSpring;        // elastic energy in the ground and wheel springs, J
 } BeltContactStats;
 
 static void beltContactDefaults( const Model *mdl, BeltContactParams *p ) {
@@ -232,6 +233,7 @@ static void beltContactFext( const Model *mdl, const BeltContactParams *bp, cons
                                 S.fGround[k] += g.f[k];
                                 S.pGround += fd * u[k];
                             }
+                            S.uSpring += 0.5 * g.g * ( g.fElast[0]*nrm[0] + g.fElast[1]*nrm[1] + g.fElast[2]*nrm[2] );
                             if ( g.g > S.gWorst ) S.gWorst = g.g;
                             if ( g.fN > 0 ) S.nGround++;
                         }
@@ -290,6 +292,7 @@ static void beltContactFext( const Model *mdl, const BeltContactParams *bp, cons
                 }
                 beltAddBodyForce( fext, wb, p, fr );
                 S.fWheel += fn;
+                S.uSpring += 0.5 * k_ * delta * delta;
                 if ( delta > S.dWorst ) S.dWorst = delta;
                 S.nWheel++;
             }

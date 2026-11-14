@@ -1736,8 +1736,9 @@ kinetic energy -- derived in `src/belt/belt_ref.hpp`.
 - `src/contact/belt_contact.h` -- ground and road-wheel contact at fixed
   stations along the lower run and around both end rollers' wraps (`wrap <n>`
   per wrap, default about the lower run's spacing; each wrap station rides one
-  arc piece at a parameter frozen at the design pose), and
-  `src/sim/belt_sim.c`, the harness.
+  arc piece at a parameter frozen at the design pose). The ground law runs at
+  samples along the chords between stations, see below. `src/sim/belt_sim.c`
+  is the harness.
 
 **Contact forces come in two slots per station.** A contact potential over the
 lower run depends on the belt's shape, not on which material is at a station,
@@ -1753,14 +1754,58 @@ paid for -- the unpowered `track_min_ale` accelerated forward at 0.02 m/s^2.
 | | m113 (shoes) | m113_ale |
 | --- | ---: | ---: |
 | `fwd_dyn_crba` | 158 us | 42 us |
-| full step on flat ground | ~175 us at dt 1.87e-4 | 59 us at dt 1.87e-4 (3.2x real time) |
-| half-round, 1500 N.m, 8 s | crosses, +16.0 m, rises 0.29 m | crosses, +20.5 m, rises 0.37 m (2.4x real time) |
-| 0.3 m step, 1500 N.m | climbs, +4.92 m | **stalls** on the lip; climbs at 3000 N.m |
+| full step on flat ground | ~175 us at dt 1.87e-4 | 68 us at dt 1.87e-4 (2.7x real time) |
+| half-round, 1500 N.m, 8 s | crosses, +16.0 m, rises 0.29 m | crosses, +21.0 m, rises 0.38 m (2.1x real time) |
+| 0.3 m step, 1500 N.m, 8 s | climbs, +4.92 m | climbs, +10.1 m (2.0x real time) |
+| 0.3 m step, least torque tried that climbs | 1500 N.m (stalls at 1250) | 1500 N.m (stalls at 1400) |
 
-Flat settle carries the weight to 0.11% (`track_min_ale` 0.00%). The step
-times include the wrap stations, about 9% of the step (54 us without).
-`track_min_ale` is 9.2 us per call, against the 16-shoe `track_min`'s 2.5 us:
-a band that small has too few shoes for the belt to save anything.
+The two harnesses do not drive alike -- `sim_m113` settles first and eases the
+torque in, `belt_sim` applies it from rest at t = 0 -- so the distances are not
+a comparison; the torque a climb needs is.
+
+Flat settle carries the weight to 0.11% (`track_min_ale` 0.00%). Of the 68 us,
+the wrap stations are about 5 and the ground samples between stations about 9
+(54 us with neither). `track_min_ale` is 9.2 us per call, against the 16-shoe
+`track_min`'s 2.5 us: a band that small has too few shoes for the belt to save
+anything.
+
+**The ground law is sampled along the belt, and its pad offset is exact.**
+`m113_ale` used to need 2750 N.m to climb the step the shoe band climbs at
+1500. Two things were wrong, both in `belt_contact.h`, and neither fix alone
+is enough (the first alone needs 2250 N.m, the second alone still stalls at
+1500):
+
+- *Stations are beads.* A point pressed against a terrain grown by the pad
+  depth is a bead of that radius, and the stations are 8 to 13 cm apart. The
+  lip poked between two of them and the lower one met the step's vertical
+  face, whose normal is horizontal: one station, 2 mm into the face, carried
+  11.7 kN straight back against the drive's 12 kN, with no lift in it. The
+  ground law now runs at samples no more than `hSub` apart on each chord
+  between stations (default an eighth of a pitch, which is converged: halving
+  it again moves the 8 s distance by under 0.1%), with position and
+  material velocity interpolated linearly and each force shared between the
+  chord's two stations by the same weights. The samples are linear in the
+  station positions, so their potential is still a potential in the generated
+  code's coordinates. It is the shoe band's pad grid, for the same reason.
+- *The pad offset was not a potential.* The depth was applied by moving the
+  point in by the pad depth along the terrain normal and evaluating the
+  terrain there. That equals "distance minus depth" only while the moved point
+  stays nearest the same feature; a pad sinks 22 to 31 mm into the lip under
+  the vehicle's weight, past the 20 mm fillet's centre, where the normal jumps
+  to the face's or the top's and the force is no longer the gradient of
+  anything in the point. By the time the vehicle stalled at 2000 N.m, 15 kJ of
+  the drive's 52 kJ had gone nowhere. The law now takes the penetration
+  `depth - d(p)` and the normal at `p` itself (`gndPointLawA`, split out of
+  `gndPointForceA`, which is unchanged), an exact potential until the pin line
+  is a fillet radius *inside* the terrain.
+
+What found the second one is `belt_sim`'s **energy ledger**: the drive's work,
+less what the ground, the wheel faces and the model's dampers took, against
+what the tree, the belts and the contact springs hold. On flat ground it
+closed and on the lip it did not, which pointed at the lip's contact rather
+than the belt's dynamics. It now runs on every `belt_sim` run and must close
+to 1% of the energy that moved (it closes to 0.04% over the climb: 71 J of
+160 kJ), and build.bat drives `m113_ale` up the step at 1500 N.m as a gate.
 
 **Making the belt cheap** took three changes, each measured on `m113_ale`
 (temps per belt, `fwd_dyn_crba` per call):
@@ -1797,17 +1842,13 @@ optimized or not, and build.bat no longer links them with `/STACK`.
   -- the same 1.87e-4 the shoe band gets -- so the belt's whole gain is in the
   cost per step. The remaining per-belt cost is mostly the bias's local second
   derivatives of geometry, one set per quadrature point.
-- **The step needs twice the torque, and why is not known yet.** At 1500 N.m
-  the vehicle rides 0.26 m up the 0.3 m step's lip, slides back, and sits
-  nose-up on it with the sprocket stopped; the shoe band climbs. Three causes
-  have been ruled out by running them: contact on the end rollers' wraps
-  (added -- the run is unchanged to the last digit, because the lower run's
-  front span meets the lip first and lifts the sprocket wrap clear of the
-  face); station spacing on the lip (twice the lower-run stations, still
-  stalls); and a rigid front span (18 nodes instead of 11, putting the last
-  one 0.2 m from the sprocket: still stalls, and rises less). An 18-node belt
-  is also ~70k temps and overflows the default 1 MB stack, which putting each
-  belt in a function of its own would fix.
+- **More nodes need more stack.** An 18-node belt is ~70k temps and overflows
+  the default 1 MB stack, which putting each belt in a function of its own
+  would fix. (It was tried while hunting the step stall, as were twice the
+  stations; neither was the cause.)
+- **The wheel faces are still sampled at the stations.** A road wheel is a
+  0.3 m circle and the stations are close against that, but it is the same
+  bead-string the ground was.
 - **The settled ride height differs** from the design pose by ~5 cm (hull up,
   nodes down); not yet compared against the shoe band's settled pose.
 
