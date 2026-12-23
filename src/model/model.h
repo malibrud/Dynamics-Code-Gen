@@ -263,6 +263,15 @@
 //                                 overhangs are allowed; 'fillet' rounds every
 //                                 line-line corner. A half-round of radius R
 //                                 is 'pt x0-R z' then 'arc x0+R z R'
+//     heightfield <file> <x0> <y0> <dx> [z0]
+//                                 OR height posts on a square grid, read from
+//                                 <file> (relative to this file; no spaces),
+//                                 with post (0, 0) at world (x0, y0), posts dx
+//                                 apart and z0 added to every height. The file
+//                                 format and the smooth surface through the
+//                                 posts are src/contact/heightfield.h's. Soil
+//                                 contact terrain (docs/soil-contact-plan.md):
+//                                 the pad engines refuse it
 //     kn <v>                      normal stiffness PER CONTACT POINT, i.e. per
 //                                 pad corner-equivalent (see 'pad')
 //     mu <v>                      Coulomb friction, default 0.8
@@ -468,6 +477,9 @@ typedef enum {
     TERRAIN_NONE = 0,
     TERRAIN_PLANE,           // d = n.p - d
     TERRAIN_PROFILE,         // a 2D section in world x-z, extruded along world y
+    TERRAIN_HEIGHTFIELD,     // z = h(x, y) through a grid of posts. NOT a signed
+                             // distance: src/contact/heightfield.h evaluates it,
+                             // and terrainSdf has nothing to say about it
 } ModelTerrainKind;
 
 // A PROFILE is authored as a vertex list in world (x, z), walked from x = -inf
@@ -518,6 +530,10 @@ typedef struct {
     // profile, as built
     int    nprim;
     ModelTerrainPrim prim[ MODEL_MAX_PRIM ];
+    // heightfield: where the posts are, not the posts. A Model is copied by
+    // value and lives on stacks; a map does neither.
+    char   hfPath[ 260 ];    // the ground file's directory already prefixed
+    double hfX0, hfY0, hfDx, hfZ;
 } ModelTerrain;
 
 // The 'ground' block: at most one per model, and top-level rather than inside a
@@ -998,6 +1014,25 @@ static int modelGroundKey( ModelGround *g, const char *key, const char *rest,
         tn->e1[0] =  1; tn->e1[1] = 0;
         return 0;
     }
+    if ( !strcmp( key, "heightfield" ) ) {
+        char file[ 200 ];
+        double x0, y0, dx, z0 = 0;
+        if ( sscanf( rest, "%199s %lf %lf %lf %lf", file, &x0, &y0, &dx, &z0 ) < 4 || !( dx > 0 ) ) goto badArgs;
+        if ( tn->kind != TERRAIN_NONE ) goto twoTerrains;
+        // Relative to the file that names it, unless it is rooted.
+        int dir = 0;
+        if ( file[0] != '/' && file[0] != '\\' && !( file[0] && file[1] == ':' ) )
+            for ( int k = 0 ; path[k] ; k++ ) if ( path[k] == '/' || path[k] == '\\' ) dir = k + 1;
+        if ( dir + strlen( file ) >= sizeof tn->hfPath ) {
+            snprintf( err, errSize, "%s:%d: the path to heightfield '%s' is too long", path, lineNo, file );
+            return 1;
+        }
+        memcpy( tn->hfPath, path, dir );
+        memcpy( tn->hfPath + dir, file, strlen( file ) + 1 );
+        tn->hfX0 = x0; tn->hfY0 = y0; tn->hfDx = dx; tn->hfZ = z0;
+        tn->kind = TERRAIN_HEIGHTFIELD;
+        return 0;
+    }
     if ( !strcmp( key, "pt" ) || !strcmp( key, "arc" ) ) {
         if ( tn->kind != TERRAIN_PROFILE ) {
             snprintf( err, errSize, "%s:%d: '%s' belongs to a 'profile'", path, lineNo, key );
@@ -1032,8 +1067,8 @@ badArgs:
     snprintf( err, errSize, "%s:%d: bad arguments for '%s'", path, lineNo, key );
     return 1;
 twoTerrains:
-    snprintf( err, errSize, "%s:%d: the ground block already has a terrain; give 'plane' or "
-                            "'profile', not both", path, lineNo );
+    snprintf( err, errSize, "%s:%d: the ground block already has a terrain; give one of "
+                            "'plane', 'profile' and 'heightfield'", path, lineNo );
     return 1;
 }
 

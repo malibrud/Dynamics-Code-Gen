@@ -88,6 +88,21 @@ if errorlevel 1 (
     popd
     exit /b 1
 )
+
+rem Soil contact, the parts that need no vehicle (src\contact\soil_test.c, see
+rem docs\soil-contact-plan.md): the heightfield surface, its tiles and files.
+cl /nologo /O2 /std:c17 /Fesoil_test.exe /Fo"%BUILD%\\" "%SRC%\contact\soil_test.c"
+if errorlevel 1 (
+    echo Soil test build failed.
+    popd
+    exit /b 1
+)
+"%BUILD%\soil_test.exe" "%ROOT%models\courses\rolling.ground"
+if errorlevel 1 (
+    echo SOIL CHECK FAILED.
+    popd
+    exit /b 1
+)
 popd
 
 for %%M in (%MODELS%) do (

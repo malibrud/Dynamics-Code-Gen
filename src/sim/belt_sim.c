@@ -173,6 +173,11 @@ int main( int argc, char **argv ) {
         }
     }
 
+    if ( groundContactCheckModel( &mdl, err, sizeof err ) ) {
+        fprintf( stderr, "belt_sim: %s\n", err );
+        return 1;
+    }
+
     for ( int k = 0 ; k < mdl.nq ; k++ ) q[k] = mdl.q0[k];
     memset( qd, 0, sizeof qd );
     memset( tau, 0, sizeof tau );

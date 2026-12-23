@@ -1,0 +1,12 @@
+# Rolling ground given as height posts, the way a game engine has it: swells
+# 12 m long and 0.3 m high crossed by shorter ones running at an angle, so the
+# left and right tracks are at different heights. Posts are in rolling.hgt.
+#
+# Placed for m113, whose sprocket (and front of the band) is at x = 0, with
+# ground at z = -0.55: level to x = 4, then rolling.
+#
+# NOT DRIVABLE YET: the pad engines refuse a heightfield. This is stage 1 of
+# docs/soil-contact-plan.md, and soil_test.exe is what reads it.
+
+ground
+heightfield rolling.hgt -10 -12 1 -0.55

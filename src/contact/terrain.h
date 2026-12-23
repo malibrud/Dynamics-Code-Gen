@@ -154,6 +154,7 @@ static int terrainSdf( const ModelTerrain *tn, const double p[3], double *d, dou
             n[0] = n2[0]; n[2] = n2[1];
             return 1;
         }
+        case TERRAIN_HEIGHTFIELD:       // not a distance; see heightfield.h
         case TERRAIN_NONE:
         default:
             return 0;

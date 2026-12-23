@@ -541,6 +541,13 @@ static int groundContactCheckModel( const Model *mdl, char *err, int errSize ) {
         snprintf( err, errSize, "ground: no terrain declared -- the block needs a 'plane' line or a 'profile'" );
         return 1;
     }
+    // Likewise silent: terrainSdf has no answer for a heightfield, so every pad
+    // would read as clear of the ground and the vehicle would fall forever.
+    if ( mdl->ground.terrain.kind == TERRAIN_HEIGHTFIELD ) {
+        snprintf( err, errSize, "ground: pads cannot ride on a 'heightfield' yet; that contact is stage 2 of "
+                                "docs/soil-contact-plan.md" );
+        return 1;
+    }
     for ( int t = 0 ; t < mdl->ntrack ; t++ ) {
         const ModelTrack *tr = &mdl->track[ t ];
         if ( tr->hasPad && !tr->hasFext ) {

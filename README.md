@@ -302,6 +302,10 @@ directly, rather than shelling out to a C compiler.
   below. The harness links no generated code — it tests the force laws, not the
   dynamics — so `build.bat` runs it on every model, and models without a band or
   without a ground assert they produce no forces.
+  `heightfield.h` is stage 1 of [soil contact](docs/soil-contact-plan.md): a
+  smooth surface through a game engine's height posts, cached in tiles of cells.
+  No contact engine reads it yet, and the pad engines refuse a `heightfield`
+  ground. `soil_test.c` checks it without a vehicle, once per `build.bat`.
 - `src/sim` — the trajectory harness: a plain-C stepper (`integrate.h`, with
   the quaternion update ported out of the Chrono cross-check so it needs no
   SDK) plus the checks that only a trajectory can make. Before this, nothing in

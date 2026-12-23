@@ -1324,7 +1324,8 @@ int main( int argc, char **argv ) {
             return 1;
         }
         printf( "sim: %s: on %s (%s, %d primitives)\n", path, gGroundPath,
-                g.terrain.kind == TERRAIN_PROFILE ? "profile" : "plane", g.terrain.nprim );
+                g.terrain.kind == TERRAIN_PROFILE ? "profile" :
+                g.terrain.kind == TERRAIN_HEIGHTFIELD ? "heightfield" : "plane", g.terrain.nprim );
     }
     // A pad grid is the vehicle's, but how fine it needs to be is the
     // terrain's question -- a lip narrower than the pad wants more samples
