@@ -31,6 +31,7 @@ void fwd_dyn_crba( double *q, double *qd, double *tau, double *fext, double *act
 extern const int fwd_dyn_crba_nbod, fwd_dyn_crba_nq, fwd_dyn_crba_nv, fwd_dyn_crba_nact;
 extern const int fwd_dyn_belt_nsta;
 void fwd_dyn_belt_stations( double *q, double *qd, double *pos, double *vel );
+double fwd_dyn_belt_bend( double *q );
 }
 
 static Model mdl, tree;
@@ -74,7 +75,7 @@ int main( int argc, char **argv ) {
     const int nv = mdl.nv, nq = mdl.nq, nvT = mdl.nvTree, nb = mdl.nbod;
     const double alpha = 1.0 / mdl.stab;
     const int trials = 200;
-    double worst = 0.0, worstSta = 0.0;
+    double worst = 0.0, worstSta = 0.0, worstBend = 0.0, bendMax = 0.0;
     int worstAt = -1;
     static double q[ MODEL_MAX_Q ], qd[ MODEL_MAX_V ], tau[ MODEL_MAX_V ], act[ MODEL_MAX_ELEM ];
     static double fext[ 6 * MODEL_MAX_BODIES + 6 * 4 * BELT_MAX_NODES * BELT_MAX_BELTS ];
@@ -120,10 +121,12 @@ int main( int argc, char **argv ) {
         static double Kc[ BELT_MAX_BELTS ][ MODEL_MAX_V ];
         double kful[ BELT_MAX_BELTS ];
         int sta0 = 0;
+        double bend = 0.0;
         for ( int b = 0 ; b < mdl.nbelt ; b++ ) {
             const BeltDesc &d = belts[ b ];
             static BeltRef ref;
             beltReference( d, q, qd, &ref, fext + 6 * nb + 6 * sta0 );
+            bend += ref.Ubend;
             for ( int r = 0 ; r < ref.nloc ; r++ ) {
                 tmp[ ref.vi[ r ] ] += -ref.C[ r ] + ref.Qsta[ r ];
                 for ( int c = 0 ; c < ref.nloc ; c++ ) H[ ref.vi[ r ] * nv + ref.vi[ c ] ] += ref.M[ r ][ c ];
@@ -139,6 +142,9 @@ int main( int argc, char **argv ) {
             }
             sta0 += d.nsta;
         }
+
+        worstBend = fmax( worstBend, fabs( fwd_dyn_belt_bend( q ) - bend ) / ( 1.0 + bend ) );
+        bendMax = fmax( bendMax, bend );
 
         // Method 2: qdd0 = H^-1 rhs, Y = H^-1 K^T, (K Y) lambda = kful - K qdd0.
         const int nc = mdl.nbelt;
@@ -176,9 +182,9 @@ int main( int argc, char **argv ) {
     }
 
     printf( "belt_validate: %s: %d belt(s), nv %d (%d tree + %d node), %d stations; %d trials, "
-            "max scaled |qdd_generated - qdd_reference| = %.3e (worst at trial %d); stations to %.3e\n",
-            argv[ 1 ], mdl.nbelt, nv, nvT, nv - nvT, nsta, trials, worst, worstAt, worstSta );
-    int ok = worst < 1e-9 && worstSta < 1e-12;
+            "max scaled |qdd_generated - qdd_reference| = %.3e (worst at trial %d); stations to %.3e; bending energy, up to %.3g J, to %.3e\n",
+            argv[ 1 ], mdl.nbelt, nv, nvT, nv - nvT, nsta, trials, worst, worstAt, worstSta, bendMax, worstBend );
+    int ok = worst < 1e-9 && worstSta < 1e-12 && worstBend < 1e-12;
     printf( "belt_validate: %s\n", ok ? "PASS" : "FAIL" );
     return ok ? 0 : 1;
 }

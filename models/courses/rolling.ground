@@ -5,8 +5,11 @@
 # Placed for m113, whose sprocket (and front of the band) is at x = 0, with
 # ground at z = -0.55: level to x = 4, then rolling.
 #
-# NOT DRIVABLE YET: the pad engines refuse a heightfield. This is stage 1 of
-# docs/soil-contact-plan.md, and soil_test.exe is what reads it.
+# Pads cannot see a heightfield; both harnesses put it under soil cells
+# (src/contact/soil_contact.h), rigid ones here and soil in rolling_loam.ground:
+#
+#     belt_sim_m113_ale.exe m113_ale.mech --ground rolling.ground --drive 1500 --time 8
+#     sim_m113.exe          m113.mech     --ground rolling.ground --drive 1500 --time 8
 
 ground
 heightfield rolling.hgt -10 -12 1 -0.55

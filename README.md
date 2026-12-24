@@ -302,10 +302,10 @@ directly, rather than shelling out to a C compiler.
   below. The harness links no generated code — it tests the force laws, not the
   dynamics — so `build.bat` runs it on every model, and models without a band or
   without a ground assert they produce no forces.
-  `heightfield.h` is stage 1 of [soil contact](docs/soil-contact-plan.md): a
-  smooth surface through a game engine's height posts, cached in tiles of cells.
-  No contact engine reads it yet, and the pad engines refuse a `heightfield`
-  ground. `soil_test.c` checks it without a vehicle, once per `build.bat`.
+  `heightfield.h`, `soil.h` and `soil_contact.h` are the third: ground as a grid
+  of cells, over a game engine's height posts, for both track models. See
+  [Soil cells](#soil-cells). `soil_test.c` checks them without a vehicle, once
+  per `build.bat`.
 - `src/sim` — the trajectory harness: a plain-C stepper (`integrate.h`, with
   the quaternion update ported out of the Chrono cross-check so it needs no
   SDK) plus the checks that only a trajectory can make. Before this, nothing in
@@ -1698,7 +1698,7 @@ around the two end rollers, except along the lower run, which passes through
 `<nodes>` Eulerian nodes at fixed hull-x stations, each with a z-deflection
 coordinate. Belt material flows through the nodes at the sprocket's surface
 speed (no slip), so a handful of nodes stand in for 63 shoes: `m113_ale` is
-27 bodies, nv 54 (32 tree + 22 node) and two constraint rows, against
+27 bodies, nv 62 (32 tree + 30 node) and two constraint rows, against
 `m113`'s 153 bodies, nv 168. The tension is the inextensibility row's
 multiplier, solved by the same method-2 path as a loop joint, and the idler
 tensioner is the belt's compliance. `track_min_ale` puts its idler on a
@@ -1731,7 +1731,7 @@ kinetic energy -- derived in `src/belt/belt_ref.hpp`.
   energy plus world linear and angular momentum (hull free), all converging at
   fourth order.
 - `src/belt/belt_validate.cpp` -- the generated dynamics against the dense
-  tree plus each belt's reference: `track_min_ale` 5.7e-14, `m113_ale` 3.2e-15
+  tree plus each belt's reference: `track_min_ale` 5.7e-14, `m113_ale` 4.8e-15
   over 200 random states, station kinematics to 1e-15.
 - `gen_solve_qdd.h` -- the `H` solve's parent array is now the elimination
   tree of the tree + belt pattern, with explicit zeros where fill lands; for a
@@ -1757,19 +1757,17 @@ paid for -- the unpowered `track_min_ale` accelerated forward at 0.02 m/s^2.
 
 | | m113 (shoes) | m113_ale |
 | --- | ---: | ---: |
-| `fwd_dyn_crba` | 158 us | 42 us |
-| full step on flat ground | ~175 us at dt 1.87e-4 | 68 us at dt 1.87e-4 (2.7x real time) |
-| half-round, 1500 N.m, 8 s | crosses, +16.0 m, rises 0.29 m | crosses, +21.0 m, rises 0.38 m (2.1x real time) |
-| 0.3 m step, 1500 N.m, 8 s | climbs, +4.92 m | climbs, +10.1 m (2.0x real time) |
-| 0.3 m step, least torque tried that climbs | 1500 N.m (stalls at 1250) | 1500 N.m (stalls at 1400) |
+| `fwd_dyn_crba` | 158 us | 71 us |
+| full step on flat ground | ~175 us at dt 1.87e-4 | 97 us at dt 1.87e-4 (1.9x real time) |
+| half-round, 1500 N.m, 8 s | crosses, +16.0 m, rises 0.29 m | crosses, +20.8 m, rises 0.35 m (1.4x real time) |
+| 0.3 m step, 1500 N.m, 8 s | climbs, +4.92 m | climbs, +12.3 m (1.5x real time) |
+| 0.3 m step, least torque tried that climbs | 1500 N.m (stalls at 1250) | 1300 N.m (stalls at 1250) |
 
 The two harnesses do not drive alike -- `sim_m113` settles first and eases the
 torque in, `belt_sim` applies it from rest at t = 0 -- so the distances are not
 a comparison; the torque a climb needs is.
 
-Flat settle carries the weight to 0.11% (`track_min_ale` 0.00%). Of the 68 us,
-the wrap stations are about 5 and the ground samples between stations about 9
-(54 us with neither). `track_min_ale` is 9.2 us per call, against the 16-shoe
+Flat settle carries the weight to 0.05% (`track_min_ale` 0.00%). `track_min_ale` is 9.2 us per call, against the 16-shoe
 `track_min`'s 2.5 us: a band that small has too few shoes for the belt to save
 anything.
 
@@ -1808,11 +1806,41 @@ less what the ground, the wheel faces and the model's dampers took, against
 what the tree, the belts and the contact springs hold. On flat ground it
 closed and on the lip it did not, which pointed at the lip's contact rather
 than the belt's dynamics. It now runs on every `belt_sim` run and must close
-to 1% of the energy that moved (it closes to 0.04% over the climb: 71 J of
-160 kJ), and build.bat drives `m113_ale` up the step at 1500 N.m as a gate.
+to 1% of the energy that moved (it closes to 0.06% over the climb: 107 J of
+187 kJ), and build.bat drives `m113_ale` up the step at 1500 N.m as a gate.
 
-**Making the belt cheap** took three changes, each measured on `m113_ale`
-(temps per belt, `fwd_dyn_crba` per call):
+<a id="bending-stiffness"></a>
+**Bending stiffness, and nodes at the wheels.** On ground that yields, a belt
+first cut ruts up to 26% deeper than the shoe band's, by an amount that jumped
+about with the number of nodes. Three things were missing:
+
+- *A shoe is straight from pin to pin.* A belt with no stiffness folds round a
+  road wheel and presses the ground with an edge, where a shoe presses it with a
+  plate. `bend <EI>` gives the lower run between its end nodes the energy
+  `1/2 EI kappa^2` per unit length, by the quadrature points the belt already
+  has. It is an exact potential, so the ledger still closes. For a taut chain on
+  an elastic bed `EI = T P^2 / 9` (tension, pitch); on soil it is a little more.
+- *Evenly spaced nodes miss the wheels.* A wheel on soil stands on about 0.17 m
+  and 11 nodes are 0.33 m apart, so the rut was set by where nodes happened to
+  fall. `ale wheels <d> <fwd>` puts one at each road wheel and one `d` either
+  side. `fwd` is how far the loaded suspension carries the wheels from their
+  design places: without `m113_ale`'s 46 mm its ruts are 11 to 21% shallower.
+- *Friction acts on the pad face*, 3 cm below the pins, and resists a shoe's
+  tipping under a wheel. On soil cells a stiff belt's chords now take their shear
+  there too. The pad engine's belts do not.
+
+`tools/track_strip.py` works out the first two without a vehicle. It rolls five
+loaded wheels over a chain of rigid shoes and over a beam in the same tension, and
+finds the stiffness at which they leave the same rut: 56 to 74 N m^2 over three
+soils and two tensions, 71 to 74 at the belt's own. `m113_ale` uses 75. With
+`nodes` it shows what the placing does, and with `passes` what later passes add.
+
+15 nodes cost more than 11 did: 71 us per call of
+`fwd_dyn_crba` against 42, and on level ground 95 to 98 us a step instead of 62
+to 68. It climbs the 0.3 m step on less torque than before.
+
+**Making the belt cheap** took three changes, each measured on `m113_ale` when it
+had 11 nodes (temps per belt, `fwd_dyn_crba` per call):
 
 | | temps | per call |
 | --- | ---: | ---: |
@@ -1836,8 +1864,7 @@ Halving the Hermite points then halved the time again (runtime fell faster than
 the temp count: past a certain size it is instruction-cache bound, as `m113`'s
 own 74k-line function is). The spans are near-straight and two points are exact
 for cubics; the span length uses the same rule, so the mass elements still sum
-exactly to the belt length. Both belt models now run on the default 1 MB stack,
-optimized or not, and build.bat no longer links them with `/STACK`.
+exactly to the belt length.
 
 **Open, and why.**
 
@@ -1846,15 +1873,169 @@ optimized or not, and build.bat no longer links them with `/STACK`.
   -- the same 1.87e-4 the shoe band gets -- so the belt's whole gain is in the
   cost per step. The remaining per-belt cost is mostly the bias's local second
   derivatives of geometry, one set per quadrature point.
-- **More nodes need more stack.** An 18-node belt is ~70k temps and overflows
-  the default 1 MB stack, which putting each belt in a function of its own
-  would fix. (It was tried while hunting the step stall, as were twice the
-  stations; neither was the cause.)
+- **`m113_ale` needs more than the default stack.** Its 15-node belts are 61k
+  temps each and overflow 1 MB, and the program then dies without a word. Link
+  with `/STACK:16777216`, as build.bat does. Putting each belt in a function of
+  its own would fix it.
 - **The wheel faces are still sampled at the stations.** A road wheel is a
   0.3 m circle and the stations are close against that, but it is the same
   bead-string the ground was.
 - **The settled ride height differs** from the design pose by ~5 cm (hull up,
   nodes down); not yet compared against the shoe band's settled pose.
+
+## Soil cells
+
+`src/contact/soil_contact.h` turns ground contact around. The pad engines carry
+points of the vehicle to the terrain; this carries the vehicle to points of the
+terrain, a world-fixed grid of 5 cm cells. Each cell under a track is one
+vertical column (`soil.h`) that answers with a pressure and a shear stress. The
+ground can then remember things: friction that holds, and ruts. A column is
+either rigid ground, an elastic spring, or [soil that yields](#ruts).
+[docs/soil-contact-plan.md](docs/soil-contact-plan.md) has the design and what
+comes next.
+
+```
+belt_sim_m113_ale.exe m113_ale.mech --cells 0.05                  # any plane, on cells
+belt_sim_m113_ale.exe m113_ale.mech --ground rolling.ground --drive 1500 --time 8
+belt_sim_m113_ale.exe m113_ale.mech --cells 0.05 --drive 1500 --steer 6000 --time 4
+sim_m113.exe          m113.mech     --cells 0.05 --slope 15
+```
+
+A `heightfield` ground always runs on cells, since pads cannot see one. `plane`
+runs on either, and `profile` (steps, half-rounds) stays with the pads.
+
+**A track is a chain of chords**, flat strips the width of the track: one per
+shoe, or one per gap between a belt's stations. Each covered cell is evaluated
+once per step, by the deepest chord over it.
+
+**Measured against the pads**, on the ground they stand on:
+
+| | pads | cells |
+| --- | --- | --- |
+| `m113_ale` ride height | reference | +0.58 mm |
+| `m113` ride height | reference | +0.10 mm |
+| `m113` parked on 15 degrees, patch slip at 4 s | 6.7e-5 m/s (anchored) | 5.1e-5 m/s |
+| `m113_ale` parked on 15 degrees | slides about 20 mm/s: its friction is stateless | holds |
+| `m113_ale` cost per step | 97 us | 117 to 124 us (1.5 to 1.6x real time) |
+
+Both models also drive `rolling.ground`, and `m113_ale` must turn at least 20
+degrees with its energy ledger closed to 1% (it turns 45, and closes to 0.05%).
+
+**Three things that are easy to get wrong.** The gates caught the last two here:
+
+- **Side edges are not free.** A cell on the track's edge counts by the fraction
+  covered. When a turning track slides over it, that fraction changes and so
+  does the energy the cell holds, so there is a force on the edge to pay for it.
+  Without it, whatever the edges sweep up is energy from nowhere.
+- **A stuck cell must not integrate velocity, on a shoe.** The last shoe is
+  reached through 62 pin joints, and velocity times `dt` misses each step's real
+  motion by a little, always the same way. Friction that remembers adds that up:
+  `m113`, parked, walked 9 mm uphill in 14 s with every cell stuck. Slip now
+  comes from the shoes' positions, as the pads' anchors always did, and the
+  patch stays within 0.1 mm.
+- **The band has a gap.** Its closing pin is a constraint, held to about 0.2 mm.
+  A row of loaded cells fell into that gap each time it crossed their centres,
+  up to 48 J in one step. The last chord now ends on the first shoe's pin.
+
+**Known limits.** Cells make the ground very slightly lumpy: a hull that is free
+to roll can rock within one cell, 1.5 mm on `m113_ale` but 32 mm on
+`track_min_ale`, whose single patch has nothing to average over. Halving the
+cells cuts that to 4 mm. Chords steeper than 60 degrees are skipped and counted.
+On cells the shoe band needs 120 samples per contact period where pads need 90.
+
+### Ruts
+
+A `soil` line in a ground block makes one of its materials yield:
+
+```
+ground
+plane 0 0 1 -0.55
+soil 0 n 0.7 kc 5.27 kphi 1515.04 ku 40000 c 1.72 phi 29 K 0.025   # units as the tables print them: kN, m, degrees
+```
+
+Pressed deeper than it has ever been, it follows Bekker's `p = ( kc/b + kphi ) z^n`
+with `b` the track's width. Otherwise it unloads and reloads along a line of
+slope `ku`, and what is left when the track has gone is the rut. Ruts stay for as
+long as the ground does, also when their tile is recycled and the vehicle comes
+back later. `c`, `phi` and `K` are its [shear strength](#shear-and-drawbar-pull);
+without them friction on it is `mu`.
+`models/courses` has `loam`, `clay`, `sand` and `rolling_loam`.
+
+```
+sim_m113.exe          m113.mech     --ground loam.ground --drive 1500 --time 8 --save-ruts r.txt
+belt_sim_m113_ale.exe m113_ale.mech --ground loam.ground --drive 1500 --time 8 --passes 3 --match-ruts r.txt
+```
+
+Both harnesses start such a run at first touch, print the rut by the metre, and
+print the pressure under the track with `--contacts`.
+
+| 1500 N.m, 8 s | loam | clay | sand |
+| --- | ---: | ---: | ---: |
+| shoe band's rut, mm | 43.5 | 51.7 | 126.3 |
+| belt's rut, mm | 43.4 | 50.0 | 120.7 |
+| second pass's compaction work, of the first's | 22% | 34% | 31% |
+| third pass's | 10% | 18% | 17% |
+
+`m113_ale` takes 147 to 155 us a step on soil, 1.2 to 1.25x real time.
+
+**What is checked.** The work the soil swallows depends only on how deep it was
+pressed, so the ground's own account of its ruts must equal what the vehicle paid:
+106 179 J against 106 163 in a turn on the spot. Without a vehicle, `soil_test` compares a rigid
+track pushed through each soil with the textbook integral. Its load agrees to
+0.01% and its compaction drag to 0.2%.
+
+**The belt and the shoe band agree within 10%**, which `--match-ruts` asks for. It
+takes the belt's [bending stiffness](#bending-stiffness), nodes at the wheels and
+friction at the pad face; without any one of them it fails. The belt does run
+about a third tighter than the shoe band, which makes its ruts a few percent
+shallower than they would be.
+
+**A pass after the first still costs something.** A wheel rolling through ground
+that stays down is held up on its leading half only. Each wheel, and each vehicle
+after it, finds the rut a little too shallow for its load.
+`tools/track_strip.py passes` expects the second pass to add 25 to 35% on a belt
+and 23 to 31% on shoes; the gate is 40%.
+
+### Shear and drawbar pull
+
+Soil has to be sheared before it resists. The most it can push back, with `J` the
+distance the track has dragged it (Janosi and Hanamoto), is
+
+```
+t = ( c + p tan phi ) ( 1 - exp( -J/K ) )
+```
+
+`J` belongs to the block of soil under the track, not to the ground: it starts over
+wherever the track lets go, also between two road wheels.
+
+```
+sim_m113.exe          m113.mech     --ground loam.ground --slip 20 --save-pull p.txt
+belt_sim_m113_ale.exe m113_ale.mech --ground loam.ground --slip 20 --match-pull p.txt
+```
+
+`--slip` holds the sprockets at 2.5 m/s of track (`--vt`) and holds the hull back to
+80% of that. The force it takes is the drawbar pull (`src/sim/drawbar.h`).
+
+| pull at 20% slip, kN | loam | clay | sand |
+| --- | ---: | ---: | ---: |
+| shoe band | 35.7 | 20.0 | 39.9 |
+| belt | 40.3 (+13%) | 22.4 (+12%) | 43.7 (+9%) |
+| shoe band, shear kept between wheels (`--keep-shear`) | 54.2 | 23.8 | 46.6 |
+| belt, likewise | 54.2 | 24.7 | 48.7 |
+
+**What is checked.** One column follows the curve to 2e-8. A rigid track pushed over
+each soil pulls within 0.4% of the textbook integral at 5, 20 and 40% slip. The two
+vehicles pull within 3.1% of the same integral, fed the pressure and the speed of
+the track under them, from 20% slip up.
+
+**The belt pulls more than the shoe band**, by more than the 10% planned on loam and
+clay. Flat shoes leave a washboard, so their ground starts over seven times a pass
+where the belt's does five times. The build prints the miss and fails past 15%.
+
+**`K` is not sourced.** No document found gives it for these soils, and loam's pull
+moves by a third over the range that was found (5 to 25 mm). The pulls above show
+that the model follows its formulas, not what an M113 pulls.
+`docs/soil-contact-plan.md` has the details.
 
 ## Force elements and points of interest
 

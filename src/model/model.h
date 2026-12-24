@@ -201,6 +201,19 @@
 //                                 WHEELS roll on. Required if the band carries
 //                                 any non-'end' roller
 //     kn/kt/mu <v>                roller contact material
+//     ale wheels <d> [<fwd>]      an ALE belt (next entry) with its nodes where the
+//                                 load is instead of evenly spaced: one at every
+//                                 road wheel, one d before and one d after it.
+//                                 Evenly spaced nodes hold a wheel's load well or
+//                                 badly by where they happen to fall. Nodes do
+//                                 not move with the wheels, so <fwd> says how far
+//                                 along +x a wheel rides from its design place once
+//                                 the vehicle's weight is on it (trailing arms
+//                                 swing it by centimetres; default 0)
+//     bend <EI>                   an ALE belt's bending stiffness, N m^2 (default
+//                                 0): what the shoes' length does for a track, as
+//                                 belt_geom.hpp explains and tools/track_strip.py
+//                                 works out
 //     ale <nodes>                 a planar ALE BELT instead of shoes (see
 //                                 src/model/belt_desc.h and src/belt/): no shoe
 //                                 bodies and no closure loop, but <nodes>
@@ -275,6 +288,21 @@
 //     kn <v>                      normal stiffness PER CONTACT POINT, i.e. per
 //                                 pad corner-equivalent (see 'pad')
 //     mu <v>                      Coulomb friction, default 0.8
+//     soil <material> n <v> kc <v> kphi <v> [ku <v>] [c <v> phi <v> K <v>]
+//                                 ground of that material index yields (one
+//                                 line per material; a 'plane' is all material
+//                                 0, and one without a line is rigid). Bekker's
+//                                 p = ( kc/b + kphi ) z^n with b the track's
+//                                 width, IN THE TABLES' UNITS, kN and m:
+//                                 kc kN/m^(n+1), kphi kN/m^(n+2). ku is the
+//                                 unloading stiffness, kN/m^3, default 40000.
+//                                 c (kPa), phi (degrees) and K (m) are its shear
+//                                 strength, ( c + p tan phi )( 1 - exp( -J/K ) )
+//                                 after shearing it by J: all three or none, and
+//                                 none leaves it with friction 'mu'. (mu 0 turns
+//                                 all shear off, soil's too.)
+//                                 Needs soil cells (src/contact/soil_contact.h);
+//                                 the pad engines refuse it
 //
 // A file holding only a ground block can replace a model's own: see
 // modelLoadGround, and --ground in src/sim/main.c.
@@ -438,7 +466,10 @@ typedef struct {
     // 'ale <nodes>' / 'stations <n>': an ALE belt instead of shoes (moved to
     // m->belt[] during expansion).
     int ale;
-    int aleNodes;
+    int aleNodes;            // evenly spaced nodes; 0 = placed at the road wheels
+    double aleWheels;        // 'ale wheels <d> [<fwd>]': d
+    double aleFwd;           //                           fwd
+    double bend;             // 'bend <EI>'
     int aleStations;
     int aleWrap;             // stations per wrap; -1 = default
     // filled during expansion:
@@ -495,6 +526,7 @@ typedef enum {
 // a rotated copy (src/sim/main.c tilts the terrain for its slope run) can be
 // rebuilt rather than having its derived data rotated piece by piece.
 #define MODEL_MAX_PROFILE 24     // authored vertices
+#define MODEL_MAX_SOILS   8      // materials that yield
 #define MODEL_MAX_PRIM    64     // 2 rays + segments/arcs + one fillet per corner
 
 typedef enum { PRIM_RAY = 0, PRIM_LINE, PRIM_ARC } ModelPrimKind;
@@ -545,10 +577,20 @@ typedef struct {
 // track's does: it is RAMPED while the model settles, so it is a property of
 // the run and not of the terrain.
 typedef struct {
+    int    mat;              // the material index this describes
+    double n;                // Bekker's exponent
+    double kc, kphi;         // SI: N/m^(n+1), N/m^(n+2)
+    double ku;               // unloading stiffness, N/m^3
+    double c, phi, K;        // shear: cohesion, Pa; friction angle, rad; displacement scale, m (0: none given)
+} ModelSoil;
+
+typedef struct {
     int has;
     ModelTerrain terrain;
     double kn;               // per contact point
     double mu;
+    int nsoil;
+    ModelSoil soil[ MODEL_MAX_SOILS ];
     // filled during expansion: total ground contact WEIGHT in the model, in
     // corner-equivalents -- four per pad however finely it is sampled (see
     // gndPadSample). The ground engine derives its damping against
@@ -1061,6 +1103,38 @@ static int modelGroundKey( ModelGround *g, const char *key, const char *rest,
     }
     if ( !strcmp( key, "kn" ) ) { if ( sscanf( rest, "%lf", &g->kn ) != 1 ) goto badArgs; return 0; }
     if ( !strcmp( key, "mu" ) ) { if ( sscanf( rest, "%lf", &g->mu ) != 1 ) goto badArgs; return 0; }
+    if ( !strcmp( key, "soil" ) ) {
+        ModelSoil s = { -1, 0, 0, 0, 4e7, 0, 0, 0 };
+        int used, have = 0;
+        if ( sscanf( rest, "%d%n", &s.mat, &used ) != 1 || s.mat < 0 || s.mat > 255 ) goto badArgs;
+        for ( rest += used ; ; rest += used ) {
+            char name[ 16 ];
+            double v;
+            int got = sscanf( rest, " %15s %lf%n", name, &v, &used );
+            if ( got == EOF || got == 0 ) break;
+            if ( got != 2 || !isfinite( v ) ) goto badArgs;
+            if      ( !strcmp( name, "n" ) )    { s.n = v;          have |= 1; }
+            else if ( !strcmp( name, "kc" ) )   { s.kc = 1e3 * v;   have |= 2; }
+            else if ( !strcmp( name, "kphi" ) ) { s.kphi = 1e3 * v; have |= 4; }
+            else if ( !strcmp( name, "ku" ) )   { s.ku = 1e3 * v; }
+            else if ( !strcmp( name, "c" ) )    { s.c = 1e3 * v;    have |= 8; }
+            else if ( !strcmp( name, "phi" ) )  { s.phi = v * 3.14159265358979323846 / 180.0; have |= 16; }
+            else if ( !strcmp( name, "K" ) )    { s.K = v;          have |= 32; }
+            else goto badArgs;
+        }
+        if ( have > 7 && ( have != 63 || s.c < 0 || s.phi < 0 || s.phi > 1.2 || !( s.K > 0 ) || !( s.c + s.phi > 0 ) ) ) goto badArgs;
+        if ( ( have & 7 ) != 7 || !( s.n > 0 ) || s.n > 3 || !( s.ku > 0 ) ) goto badArgs;
+        for ( int k = 0 ; k < g->nsoil ; k++ ) if ( g->soil[k].mat == s.mat ) {
+            snprintf( err, errSize, "%s:%d: material %d already has a soil", path, lineNo, s.mat );
+            return 1;
+        }
+        if ( g->nsoil >= MODEL_MAX_SOILS ) {
+            snprintf( err, errSize, "%s:%d: too many soils (max %d)", path, lineNo, MODEL_MAX_SOILS );
+            return 1;
+        }
+        g->soil[ g->nsoil++ ] = s;
+        return 0;
+    }
     return -1;
 
 badArgs:
@@ -1135,10 +1209,6 @@ static int modelAleBelt( Model *m, const ModelTrack *tr, ModelBelt *mb, const ch
         snprintf( err, errSize, "%s: track '%s': an ale belt's root must be a floating body on the base", path, tr->name );
         return 1;
     }
-    if ( tr->aleNodes < 2 || tr->aleNodes > BELT_MAX_NODES ) {
-        snprintf( err, errSize, "%s: track '%s': ale needs 2..%d nodes (got %d)", path, tr->name, BELT_MAX_NODES, tr->aleNodes );
-        return 1;
-    }
     if ( tr->mass <= 0 || tr->pitch <= 0 ) {
         snprintf( err, errSize, "%s: track '%s': an ale belt needs positive 'mass' and 'pitch' (its mass per length)", path, tr->name );
         return 1;
@@ -1146,6 +1216,7 @@ static int modelAleBelt( Model *m, const ModelTrack *tr, ModelBelt *mb, const ch
     d->root = tr->root;
     d->rho  = tr->mass / tr->pitch;
     d->jrho = tr->inertia[ 1 ] / tr->pitch;
+    d->EI   = tr->bend;
     for ( int k = 0 ; k < 3 ; k++ ) d->g[ k ] = m->gravity[ k ];
 
     // Rollers: two path-defining ends, one of them the drive; the rest are
@@ -1246,11 +1317,32 @@ static int modelAleBelt( Model *m, const ModelTrack *tr, ModelBelt *mb, const ch
         }
     }
 
-    // Nodes: evenly between the end centers, on the taut belt around every
-    // roller -- so the road wheels start on the lower run, as the shoe band's
-    // do. trkBuildBelt walks counter-clockwise from the bottom, so the lower
-    // run is where the path heads +x.
-    const int n = tr->aleNodes;
+    // Nodes: evenly between the end centers or at the road wheels ('ale
+    // wheels'), on the taut belt around every roller -- so the road wheels start
+    // on the lower run, as the shoe band's do. trkBuildBelt walks
+    // counter-clockwise from the bottom, so the lower run is where the path
+    // heads +x.
+    double at[ 3 * MODEL_MAX_ROLLERS ];
+    int n = tr->aleNodes;
+    if ( tr->aleWheels > 0 ) {
+        n = 0;
+        for ( int r = 0 ; r < tr->nroller ; r++ )
+            if ( !tr->roller[ r ].isEnd )
+                for ( int s = -1 ; s <= 1 ; s++ ) at[ n++ ] = cen[ r ].x + tr->aleFwd + s * tr->aleWheels;
+        for ( int i = 1 ; i < n ; i++ )
+            for ( int j = i ; j > 0 && at[ j ] < at[ j - 1 ] ; j-- ) { double t = at[ j ]; at[ j ] = at[ j - 1 ]; at[ j - 1 ] = t; }
+        const double xL = cen[ endR[ 0 ] ].x, xR = cen[ endR[ 1 ] ].x;
+        for ( int i = 0 ; i <= n ; i++ )
+            if ( n == 0 || ( i < n ? at[ i ] : xR ) - ( i > 0 ? at[ i - 1 ] : xL ) < 0.25 * tr->aleWheels ) {
+                snprintf( err, errSize, "%s: track '%s': 'ale wheels %g' needs road wheels between the end rollers, "
+                                        "further apart than twice that", path, tr->name, tr->aleWheels );
+                return 1;
+            }
+    }
+    if ( n < 2 || n > BELT_MAX_NODES ) {
+        snprintf( err, errSize, "%s: track '%s': ale needs 2..%d nodes (got %d)", path, tr->name, BELT_MAX_NODES, n );
+        return 1;
+    }
     d->n = n;
     d->wSlot0 = nslot;
     d->nshape = nslot + n;
@@ -1268,7 +1360,7 @@ static int modelAleBelt( Model *m, const ModelTrack *tr, ModelBelt *mb, const ch
         mb->mass = d->rho * P;
         const int NS = 20000;
         for ( int k = 0 ; k < n ; k++ ) {
-            double x = xL + ( k + 1 ) * ( xR - xL ) / ( n + 1 );
+            double x = tr->aleWheels > 0 ? at[ k ] : xL + ( k + 1 ) * ( xR - xL ) / ( n + 1 );
             int found = 0;
             double ph;
             TrkV2 prev = trkPoint( seg, nseg, 0.0, &ph );
@@ -1583,8 +1675,12 @@ static int modelLoad( const char *path, Model *m, char *err, size_t errSize ) {
             } else if ( !strcmp( key, "thickness" ) ) {
                 if ( sscanf( rest, "%lf", &curTrack->thickness ) != 1 ) goto badArgs;
             } else if ( !strcmp( key, "ale" ) ) {
-                if ( sscanf( rest, "%d", &curTrack->aleNodes ) != 1 ) goto badArgs;
+                if ( sscanf( rest, " wheels %lf %lf", &curTrack->aleWheels, &curTrack->aleFwd ) >= 1 ) {
+                    if ( !( curTrack->aleWheels > 0 ) ) goto badArgs;
+                } else if ( sscanf( rest, "%d", &curTrack->aleNodes ) != 1 ) goto badArgs;
                 curTrack->ale = 1;
+            } else if ( !strcmp( key, "bend" ) ) {
+                if ( sscanf( rest, "%lf", &curTrack->bend ) != 1 || !( curTrack->bend >= 0 ) ) goto badArgs;
             } else if ( !strcmp( key, "stations" ) ) {
                 if ( sscanf( rest, "%d", &curTrack->aleStations ) != 1 ) goto badArgs;
             } else if ( !strcmp( key, "wrap" ) ) {
@@ -1859,6 +1955,10 @@ static int modelLoad( const char *path, Model *m, char *err, size_t errSize ) {
     {
         int kept = 0;
         for ( int t = 0 ; t < m->ntrack ; t++ ) {
+            if ( !m->track[ t ].ale && m->track[ t ].bend > 0 ) {
+                snprintf( err, errSize, "%s: track '%s': 'bend' is for ale belts; shoes are rigid already", path, m->track[ t ].name );
+                goto fail;
+            }
             if ( !m->track[ t ].ale ) { m->track[ kept++ ] = m->track[ t ]; continue; }
             if ( m->nbelt >= BELT_MAX_BELTS ) {
                 snprintf( err, errSize, "%s: too many ale belts (max %d)", path, BELT_MAX_BELTS );

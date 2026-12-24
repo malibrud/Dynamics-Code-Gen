@@ -78,13 +78,14 @@ B beltKinetic( const BeltDesc &d, const B *qs, const double *u ) {
     return T;
 }
 
-// Gravitational potential, V = -rho sum W g . (p + R r) = -rho sum W (g.p + gb.r)
-// with gb = R^T g the gravity vector in hull coordinates.
+// Potential: bending energy (belt_geom.hpp), and gravity's
+// V = -rho sum W g . (p + R r) = -rho sum W (g.p + gb.r) with gb = R^T g the
+// gravity vector in hull coordinates.
 template <class B>
 B beltPotential( const BeltDesc &d, const B *qs, const double gb[ 3 ], double gp ) {
     static BeltGeo<B> g;
     beltPoints( d, qs, &g );
-    B V = bc<B>( 0.0 );
+    B V = beltBendEnergy( d, g );
     for ( int k = 0 ; k < g.npt ; k++ ) {
         const BeltPt<B> &p = g.pt[ k ];
         V = V - d.rho * p.W * ( gp + gb[ 0 ] * p.x + gb[ 1 ] * d.y + gb[ 2 ] * p.z );
@@ -134,11 +135,12 @@ struct BeltRef {
     int    vi[ BELT_MAX_LOC ];                // model v index of each local slot
     double M[ BELT_MAX_LOC ][ BELT_MAX_LOC ];
     double C[ BELT_MAX_LOC ];                 // M udot + C = applied generalized force
-    double G[ BELT_MAX_LOC ];                 // gravity's generalized force (inside C)
+    double G[ BELT_MAX_LOC ];                 // gravity's and bending's generalized force (inside C)
     double K[ BELT_MAX_LOC ];                 // dP/du: the length constraint's row
     double Kdot_u;                            // (dK/dt) . u
     double P;                                 // belt length
     double T, V;                              // energies, for tests
+    double Ubend;                             // the part of V that is bending
     double Qsta[ BELT_MAX_LOC ];              // generalized force of the station forces
     double staPos[ 4 * BELT_MAX_NODES ][ 3 ]; // world position of each station's material
     double staVel[ 4 * BELT_MAX_NODES ][ 3 ]; // and its world velocity
@@ -223,11 +225,12 @@ static void beltReference( const BeltDesc &d, const double *q, const double *qd,
 
     // Gravity: on the hull, the weight of every mass element and its moment
     // about the hull origin (body frame, [moment; force] as tau is); on a
-    // shape coordinate, -dV/dq.
+    // shape coordinate, -dV/dq, which has bending in it too.
     for ( int i = 0 ; i < n ; i++ ) o->G[ i ] = 0.0;
     {
         static BeltGeo<double> g;
         beltPoints( d, qs, &g );
+        o->Ubend = beltBendEnergy( d, g );
         for ( int k = 0 ; k < g.npt ; k++ ) {
             const BeltPt<double> &pt = g.pt[ k ];
             double m = d.rho * pt.W;

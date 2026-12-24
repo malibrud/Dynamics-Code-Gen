@@ -354,7 +354,8 @@ void gen_belt_kane( FILE *f, System *sys, const vector<BeltDesc> &belts, int nbo
             C[ 5 ] += w[ 0 ] * hl[ 1 ] - w[ 1 ] * hl[ 0 ];
         }
 
-        // Gravity: weight and moment on the hull; -dV/dq on the shape.
+        // Gravity: weight and moment on the hull; -dV/dq on the shape, with the
+        // belt's bending energy in V.
         Kx Rq[ 3 ][ 3 ];
         beltHullR( d, Rq );
         Kx gb[ 3 ], gp = kc( 0.0 );
@@ -362,7 +363,7 @@ void gen_belt_kane( FILE *f, System *sys, const vector<BeltDesc> &belts, int nbo
             gb[ i ] = Rq[ 0 ][ i ] * d.g[ 0 ] + Rq[ 1 ][ i ] * d.g[ 1 ] + Rq[ 2 ][ i ] * d.g[ 2 ];
             gp = gp + d.g[ i ] * ksym( format( "q[ {} ]", d.rootQi + 4 + i ) );
         }
-        Kx Vpot = kc( 0.0 );
+        Kx Vpot = beltBendEnergy( d, g );
         KVec3 Fh, Nh;
         for ( int k = 0 ; k < g.npt ; k++ ) {
             const BeltPt<Kx> &pt = g.pt[ k ];
@@ -446,6 +447,34 @@ void gen_belt_kane( FILE *f, System *sys, const vector<BeltDesc> &belts, int nbo
         prln( "// (%d temps: %d flow, %d mass matrix, %d bias and station forces, %d length row)",
               em.count - before, nFlow, nM, nC, em.count - before - nFlow - nM - nC );
     }
+}
+
+// fwd_dyn_belt_bend(): the elastic energy the belts hold by being bent, J, for
+// an energy ledger. Emitted (zero) for every model.
+void gen_belt_bend( FILE *f, const vector<BeltDesc> &belts ) {
+    prln_file = f;
+    prln( "" );
+    prln( "// Bending energy of the ALE belts, J." );
+    prln( "double fwd_dyn_belt_bend( double *q ) {" );
+    prln_indent_level++;
+    prln( "(void)q;" );
+    prln( "double U = 0;" );
+    for ( size_t b = 0 ; b < belts.size() ; b++ ) {
+        const BeltDesc &d = belts[ b ];
+        vector<Kx> qs, qds, u;
+        vector<int> vi;
+        beltSymbols( d, qs, qds, u, vi );
+        static BeltGeo<Kx> g;
+        beltPoints( d, qs.data(), &g );
+        Kx U = beltBendEnergy( d, g );
+        if ( kIsC( U, 0.0 ) ) continue;
+        KEmitter em( format( "ku{}_", b ) );
+        string e = em.emit( U );
+        prln( "U += %s;", e.c_str() );
+    }
+    prln( "return U;" );
+    prln_indent_level--;
+    prln( "}" );
 }
 
 // fwd_dyn_belt_stations(): world position and world velocity of the belt

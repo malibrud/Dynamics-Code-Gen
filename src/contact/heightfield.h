@@ -2,8 +2,7 @@
 // h(x, y) and cached on the grid of cells that soil contact will run on.
 //
 // Stage 1 of docs/soil-contact-plan.md: this file produces heights, slopes and
-// materials. Nothing here computes a force, and no contact engine reads it yet
-// (groundContactCheckModel refuses a 'heightfield' ground until one does).
+// materials. Nothing here computes a force; soil_contact.h does, on its cells.
 //
 // THREE LAYERS, each usable without the next:
 //
@@ -135,6 +134,8 @@ static int hfEval( const TerrainSource *src, double x, double y, double *h, doub
 typedef struct {
     float h;                 // height above the tile's zBase
     float gx, gy;            // slope
+    float lift;              // sqrt( 1 + slope^2 ): what a unit of pad depth, laid along
+                             // the ground, raises it by vertically
 } HfCell;
 
 typedef struct {
@@ -142,6 +143,8 @@ typedef struct {
     int           next;      // next tile in this hash bucket, or on the free list
     int           used;
     unsigned      stamp;     // the step that last touched it
+    long          gen;       // which fill this is, never 0: tells whoever keeps state
+                             // beside a tile that the slot has a new one in it
     double        zBase;
     HfCell        cell[ HF_TILE * HF_TILE ];
     unsigned char mat[ HF_TILE * HF_TILE ];
@@ -149,7 +152,8 @@ typedef struct {
 
 // A fixed pool of tiles, hashed by index. When the pool is full the tile
 // untouched longest is refilled, which loses nothing: everything in it can be
-// fetched again. Two limits on that, both reported rather than hidden:
+// fetched again, and whoever keeps something beside the tiles that cannot be
+// (ruts) is told first, through 'evict'. Two limits on that, both reported rather than hidden:
 //   - a tile touched in the CURRENT step is never recycled, since the caller
 //     may hold a pointer to it, so a pool smaller than one step's footprint
 //     fails the lookup and counts it in nFull;
@@ -164,6 +168,8 @@ typedef struct {
     int           freeHead;  // unused tiles, linked through 'next'
     unsigned      step;
     int           last;      // most recent hit, tried first
+    void        (*evict)( void *user, int slot );    // called with the tile still intact; may be NULL
+    void         *evictUser;
     // Scratch for one fill.
     int           postsPerTile;
     float        *postH;
@@ -250,6 +256,7 @@ static int hfFillTile( TileGrid *g, HfTile *t ) {
             c->h  = (float)( h - t->zBase );
             c->gx = (float)s[0];
             c->gy = (float)s[1];
+            c->lift = (float)sqrt( 1.0 + s[0]*s[0] + s[1]*s[1] );
             t->mat[ i + HF_TILE * j ] = g->postM[ a + ( sx[i] < 0.5 ? 1 : 2 ) + ni * ( b + ( sy[j] < 0.5 ? 1 : 2 ) ) ];
         }
     }
@@ -286,6 +293,7 @@ static HfTile *tileGet( TileGrid *g, int ti, int tj ) {
             if ( age > oldest ) { oldest = age; k = m; }
         }
         if ( k < 0 ) { g->nFull++; return NULL; }
+        if ( g->evict ) g->evict( g->evictUser, k );
         hfUnlink( g, k );
         g->nEvict++;
     }
@@ -303,7 +311,7 @@ static HfTile *tileGet( TileGrid *g, int ti, int tj ) {
     t->next = g->bucket[b];
     g->bucket[b] = k;
     g->last = k;
-    g->nFill++;
+    t->gen = ++g->nFill;
     return t;
 }
 

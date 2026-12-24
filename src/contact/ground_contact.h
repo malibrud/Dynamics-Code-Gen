@@ -544,8 +544,11 @@ static int groundContactCheckModel( const Model *mdl, char *err, int errSize ) {
     // Likewise silent: terrainSdf has no answer for a heightfield, so every pad
     // would read as clear of the ground and the vehicle would fall forever.
     if ( mdl->ground.terrain.kind == TERRAIN_HEIGHTFIELD ) {
-        snprintf( err, errSize, "ground: pads cannot ride on a 'heightfield' yet; that contact is stage 2 of "
-                                "docs/soil-contact-plan.md" );
+        snprintf( err, errSize, "ground: pads cannot ride on a 'heightfield'; soil cells do (soil_contact.h)" );
+        return 1;
+    }
+    if ( mdl->ground.nsoil ) {
+        snprintf( err, errSize, "ground: pads do not sink into 'soil'; soil cells do (soil_contact.h)" );
         return 1;
     }
     for ( int t = 0 ; t < mdl->ntrack ; t++ ) {

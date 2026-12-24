@@ -369,6 +369,44 @@ static void run( const BeltDesc &d, bool holdHull, double dt, double tEnd, doubl
     }
 }
 
+// The hand-built belt with its nodes unevenly spaced, and stiff.
+static BeltDesc makeStiff( bool gravity, double EI ) {
+    BeltDesc d = makeDesc( gravity );
+    const double x[ 5 ] = { -0.30, -0.22, -0.02, 0.05, 0.31 };
+    for ( int k = 0 ; k < d.n ; k++ ) d.xs[ k ] = x[ k ];
+    d.EI = EI;
+    beltFinish( &d );
+    return d;
+}
+
+// Bending: nodes on a parabola make every span between interior nodes that
+// parabola exactly, whatever the spacing, so curvature is known at each point
+// and the energy with it; and a straight run holds none.
+static void testBending() {
+    BeltDesc d = makeStiff( false, 40.0 );
+    double qs[ BELT_MAX_SHAPE ] = { 0 };
+    static BeltGeo<double> g;
+    beltPoints( d, qs, &g );
+    CHECK( fabs( beltBendEnergy( d, g ) ) < 1e-20, "a straight run holds %.3g J of bending", beltBendEnergy( d, g ) );
+    const double a = 0.4;
+    for ( int k = 0 ; k < d.n ; k++ ) qs[ d.wSlot0 + k ] = a * d.xs[ k ] * d.xs[ k ];
+    beltPoints( d, qs, &g );
+    double off = 0.0, want = 0.0;
+    int seen = 0;
+    for ( int k = 0 ; k < g.npt ; k++ ) {
+        const BeltPt<double> &p = g.pt[ k ];
+        if ( g.piece[ p.piece ].kind != BP_HERMITE ) continue;
+        want += 0.5 * d.EI * p.kappa * p.kappa * p.W;
+        if ( p.x < d.xs[ 1 ] || p.x > d.xs[ d.n - 2 ] ) continue;
+        const double s = 2.0 * a * p.x, kap = 2.0 * a / pow( 1.0 + s * s, 1.5 );
+        off = fmax( off, fmax( fabs( p.kappa - kap ), fabs( p.z - 0.05 - a * p.x * p.x ) ) );
+        seen++;
+    }
+    CHECK( seen == 4 && off < 1e-12, "uneven spans miss a parabola by %.3g (%d points)", off, seen );
+    CHECK( want > 0.1 && fabs( beltBendEnergy( d, g ) - want ) < 1e-12 * want, "bending energy %.12g, want %.12g", beltBendEnergy( d, g ), want );
+    printf( "belt: uneven spans follow a parabola to %.1e, and hold 1/2 EI kappa^2 of it (%.3g J)\n", off, want );
+}
+
 static void testDynamics() {
     const double tEnd = 0.2;
     {
@@ -379,6 +417,15 @@ static void testDynamics() {
         printf( "belt: (A) hull held, gravity: energy error %.3e at dt 2e-3, %.3e at 1e-3, ratio %.1f (KE %.3g J)\n", e1, e2, e1 / e2, sc );
         CHECK( e2 < 1e-8, "(A) energy error %.3e", e2 );
         CHECK( e1 / e2 > 12.0, "(A) energy error not fourth order: ratio %.2f", e1 / e2 );
+    }
+    {
+        BeltDesc d = makeStiff( true, 40.0 );
+        double e1, e2, m, sc;
+        run( d, true, 1e-3, tEnd, &e1, &m, &sc );
+        run( d, true, 5e-4, tEnd, &e2, &m, &sc );
+        printf( "belt: (C) hull held, gravity, uneven and stiff: energy error %.3e / %.3e (ratio %.1f)\n", e1, e2, e1 / e2 );
+        CHECK( e2 < 1e-8, "(C) energy error %.3e", e2 );
+        CHECK( e1 / e2 > 12.0, "(C) energy error not fourth order: ratio %.2f", e1 / e2 );
     }
     {
         BeltDesc d = makeDesc( false );
@@ -514,6 +561,7 @@ int main( int argc, char **argv ) {
     BeltDesc d = makeDesc( true );
     testGeometry( d );
     testMassAndConstraint( d );
+    testBending();
     testDynamics();
     printf( "belt: %d failure(s)\n", failures );
     return failures ? 1 : 0;

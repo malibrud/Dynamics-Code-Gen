@@ -94,7 +94,10 @@ struct BeltGeo {
     BV2<S> cen[ 2 ];          // end-roller centers
     BV2<S> node[ BELT_MAX_NODES ];
     BV2<S> tl, tr;            // lower-run tangent points on end[0] and end[1]
-    BV2<S> hm[ BELT_MAX_NODES ];   // Hermite tangent at each node
+    // Hermite tangent at each node, per unit xi: hm0 for the span that starts
+    // there, hm1 for the one that ends there. Different only where the two spans
+    // are of different length.
+    BV2<S> hm0[ BELT_MAX_NODES ], hm1[ BELT_MAX_NODES ];
     int npiece;
     BeltPiece<S> piece[ BELT_MAX_PIECES ];
     int lower0;               // index of the lower run's first piece (TL -> node 0)
@@ -222,13 +225,26 @@ void beltPath( const BeltDesc &d, const S *qs, BeltGeo<S> *g ) {
 
     // Hermite tangents: centered differences inside, and at the two end nodes
     // the direction of the adjoining straight span (so the curve is C1 there
-    // too) scaled to the neighboring chord.
-    for ( int k = 1 ; k < n - 1 ; k++ ) g->hm[ k ] = bc<S>( 0.5 ) * ( g->node[ k + 1 ] - g->node[ k - 1 ] );
+    // too) scaled to the neighboring chord. Between spans of different length
+    // the slope is the one the parabola through the three nodes has at the
+    // middle one, times each span's own length: x stays linear in xi in every
+    // interior span, and the slope is continuous.
+    for ( int k = 1 ; k < n - 1 ; k++ ) {
+        const double hl = d.xs[ k ] - d.xs[ k - 1 ], hr = d.xs[ k + 1 ] - d.xs[ k ];
+        if ( fabs( hr - hl ) < 1e-9 ) {
+            g->hm0[ k ] = g->hm1[ k ] = bc<S>( 0.5 ) * ( g->node[ k + 1 ] - g->node[ k - 1 ] );
+        } else {
+            const BV2<S> t = bc<S>( hl / ( hr * ( hl + hr ) ) ) * ( g->node[ k + 1 ] - g->node[ k ] )
+                           + bc<S>( hr / ( hl * ( hl + hr ) ) ) * ( g->node[ k ] - g->node[ k - 1 ] );
+            g->hm0[ k ] = bc<S>( hr ) * t;
+            g->hm1[ k ] = bc<S>( hl ) * t;
+        }
+    }
     {
         BV2<S> e0 = g->node[ 0 ] - g->tl;
         BV2<S> e1 = g->tr - g->node[ n - 1 ];
-        g->hm[ 0 ]     = ( bnorm( g->node[ 1 ] - g->node[ 0 ] ) / bnorm( e0 ) ) * e0;
-        g->hm[ n - 1 ] = ( bnorm( g->node[ n - 1 ] - g->node[ n - 2 ] ) / bnorm( e1 ) ) * e1;
+        g->hm0[ 0 ]     = g->hm1[ 0 ]     = ( bnorm( g->node[ 1 ] - g->node[ 0 ] ) / bnorm( e0 ) ) * e0;
+        g->hm0[ n - 1 ] = g->hm1[ n - 1 ] = ( bnorm( g->node[ n - 1 ] - g->node[ n - 2 ] ) / bnorm( e1 ) ) * e1;
     }
 
     const double twoPi = 2.0 * M_PI;
@@ -236,7 +252,7 @@ void beltPath( const BeltDesc &d, const S *qs, BeltGeo<S> *g ) {
     auto lower = [&]() {
         g->lower0 = g->npiece;
         beltAddStraight( g, g->tl, g->node[ 0 ] );
-        for ( int k = 0 ; k < n - 1 ; k++ ) beltAddHermite( g, g->node[ k ], g->hm[ k ], g->node[ k + 1 ], g->hm[ k + 1 ] );
+        for ( int k = 0 ; k < n - 1 ; k++ ) beltAddHermite( g, g->node[ k ], g->hm0[ k ], g->node[ k + 1 ], g->hm1[ k + 1 ] );
         beltAddStraight( g, g->node[ n - 1 ], g->tr );
     };
     if ( d.spr == 0 ) {
@@ -341,6 +357,32 @@ void beltPoints( const BeltDesc &d, const S *qs, BeltGeo<S> *g ) {
     g->P = prefix;
 }
 
+// The bending energy of the lower run, 1/2 EI times the integral of curvature
+// squared over its Hermite spans, by the belt's own quadrature points.
+//
+// WHAT IT STANDS FOR. A track has no springs in its pins. What a belt lacks is
+// that a SHOE IS STRAIGHT from pin to pin: under a road wheel the ground is
+// pressed by a plate a pitch long, where a belt with no stiffness folds round the
+// wheel and presses with an edge. For a taut chain on an elastic bed, the mean
+// over where the pins may be of how far a point load sinks is that of a beam in
+// the same tension T, with EI = T P^2 / 9 as the pitch P gets short against the
+// load's spread. On ground that yields, with P what it is, it is 1.3 to 1.5 times
+// that; tools/track_strip.py finds it, by rolling the same wheels over a chain
+// and over a beam, and it does not depend on the soil.
+//
+// Only the lower run between its end nodes: a chain costs nothing to wrap round
+// a sprocket, and the straight end spans have no curvature.
+template <class S>
+S beltBendEnergy( const BeltDesc &d, const BeltGeo<S> &g ) {
+    S U = bc<S>( 0.0 );
+    if ( d.EI == 0.0 ) return U;
+    for ( int k = 0 ; k < g.npt ; k++ ) {
+        const BeltPt<S> &p = g.pt[ k ];
+        if ( g.piece[ p.piece ].kind == BP_HERMITE ) U = U + 0.5 * d.EI * p.W * ( p.kappa * p.kappa );
+    }
+    return U;
+}
+
 // A contact station's Eulerian position on the lower run, by span parameter
 // u in [-1, n] (belt_desc.h): -1..0 is the straight TL -> node 0, k..k+1 the
 // Hermite span from node k, n-1..n the straight node n-1 -> TR. Needs only
@@ -359,8 +401,8 @@ BV2<S> beltStation( const BeltDesc &d, const BeltGeo<S> &g, double u ) {
     int k = (int)u;
     double t = u - k;
     BeltPiece<S> p;
-    p.a = g.node[ k ];  p.m0 = g.hm[ k ];
-    p.b = g.node[ k + 1 ];  p.m1 = g.hm[ k + 1 ];
+    p.a = g.node[ k ];  p.m0 = g.hm0[ k ];
+    p.b = g.node[ k + 1 ];  p.m1 = g.hm1[ k + 1 ];
     double h[ 4 ], d1[ 4 ], d2[ 4 ];
     hermiteBasis( t, h, d1, d2 );
     return hermiteAt( p, h );

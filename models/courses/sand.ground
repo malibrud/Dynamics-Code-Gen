@@ -1,0 +1,12 @@
+# Level soil for the tracked models, whose ground is at z = -0.55. Loose: m113 leaves a rut of 12 to 13 cm.
+# n, kc and kphi as tabulated in NASA/TM-20250006958, table 1 ("Dry Sand", 0%
+# moisture), in the units printed there: kN and m. ku is not from any table: a
+# constant unloading stiffness is docs/soil-contact-plan.md's simplification.
+# c, phi: from the same row. K is NOT from that table, which has none, nor checked
+# against any: see docs/soil-contact-plan.md, "Soil parameters".
+#
+#     sim_m113.exe          m113.mech     --ground sand.ground --drive 1500 --time 6 --save-ruts r.txt
+#     belt_sim_m113_ale.exe m113_ale.mech --ground sand.ground --drive 1500 --time 6 --passes 2 --match-ruts r.txt
+ground
+plane 0 0 1 -0.55
+soil 0 n 1.1 kc 0.99 kphi 1528.43 ku 40000 c 1.04 phi 28 K 0.01

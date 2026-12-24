@@ -1,0 +1,4 @@
+# The rolling heightfield of rolling.ground, made of the soil of loam.ground.
+ground
+heightfield rolling.hgt -10 -12 1 -0.55
+soil 0 n 0.7 kc 5.27 kphi 1515.04 ku 40000 c 1.72 phi 29 K 0.025

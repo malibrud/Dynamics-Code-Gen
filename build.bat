@@ -90,7 +90,8 @@ if errorlevel 1 (
 )
 
 rem Soil contact, the parts that need no vehicle (src\contact\soil_test.c, see
-rem docs\soil-contact-plan.md): the heightfield surface, its tiles and files.
+rem docs\soil-contact-plan.md): the heightfield surface, its tiles and files,
+rem the soil column, chords of track pressed into cells, and ruts.
 cl /nologo /O2 /std:c17 /Fesoil_test.exe /Fo"%BUILD%\\" "%SRC%\contact\soil_test.c"
 if errorlevel 1 (
     echo Soil test build failed.
@@ -191,6 +192,34 @@ if errorlevel 1 (
     popd
     exit /b 1
 )
+rem The shoe band over the same rolling heightfield as m113_ale below.
+if /i "%1"=="m113" (
+    "%BUILD%\sim_%1.exe" "%ROOT%models\%1.mech" --ground "%ROOT%models\courses\rolling.ground" --drive 1500 --time 8
+    if errorlevel 1 (
+        echo ROLLING COURSE FAILED for %1.
+        popd
+        exit /b 1
+    )
+    rem And over ground that yields, leaving its rut depths for m113_ale's.
+    for %%S in (loam clay sand) do (
+        "%BUILD%\sim_%1.exe" "%ROOT%models\%1.mech" --ground "%ROOT%models\courses\%%S.ground" --drive 1500 --time 8 --save-ruts "%BUILD%\ruts_%%S.txt"
+        if errorlevel 1 (
+            echo SOIL COURSE %%S FAILED for %1.
+            popd
+            exit /b 1
+        )
+    )
+    rem Drawbar pull against slip, percent, on the same soils (src\sim\drawbar.h),
+    rem leaving it for m113_ale's.
+    for %%S in (loam clay sand) do for %%P in (0 5 20 40) do (
+        "%BUILD%\sim_%1.exe" "%ROOT%models\%1.mech" --ground "%ROOT%models\courses\%%S.ground" --slip %%P --save-pull "%BUILD%\pull_%%S_%%P.txt"
+        if errorlevel 1 (
+            echo DRAWBAR PULL on %%S at %%P%%%% slip FAILED for %1.
+            popd
+            exit /b 1
+        )
+    )
+)
 popd
 exit /b 0
 
@@ -199,6 +228,8 @@ rem valale <name>: a model with ALE belts. Generate it and check it against
 rem src\belt\belt_validate.cpp -- the dense tree plus each belt's numeric
 rem reference -- instead of src\validate, whose dense reference has no belt.
 rem src\sim\main.c and src\bench do not handle belts; belt_sim does.
+rem The stack: a belt's generated function keeps its temporaries there, over 1 MB
+rem of them for m113_ale.
 rem ---------------------------------------------------------------------------
 :valale
 echo === %1: generate, validate against the belt reference ===
@@ -209,7 +240,7 @@ if errorlevel 1 (
     popd
     exit /b 1
 )
-cl /nologo /O2 /EHsc /std:c++20 /Febelt_validate_%1.exe /Fo"%BUILD%\\" "%SRC%\belt\belt_validate.cpp" "%BUILD%\dynamics_%1.c"
+cl /nologo /O2 /EHsc /std:c++20 /Febelt_validate_%1.exe /Fo"%BUILD%\\" "%SRC%\belt\belt_validate.cpp" "%BUILD%\dynamics_%1.c" /link /STACK:16777216
 if errorlevel 1 (
     echo Belt validation build failed for %1.
     popd
@@ -224,7 +255,7 @@ if errorlevel 1 (
 rem Belt contact in the loop (src\sim\belt_sim.c): settle on the model's own
 rem ground, the load must carry the weight and the unpowered hull stay put.
 rem Links the dynamics object the validation build just compiled.
-cl /nologo /O2 /std:c17 /Febelt_sim_%1.exe /Fo"%BUILD%\\" "%SRC%\sim\belt_sim.c" "%BUILD%\dynamics_%1.obj"
+cl /nologo /O2 /std:c17 /Febelt_sim_%1.exe /Fo"%BUILD%\\" "%SRC%\sim\belt_sim.c" "%BUILD%\dynamics_%1.obj" /link /STACK:16777216
 if errorlevel 1 (
     echo Belt sim build failed for %1.
     popd
@@ -244,6 +275,53 @@ if /i "%1"=="m113_ale" (
     "%BUILD%\belt_sim_%1.exe" "%ROOT%models\%1.mech" --ground "%ROOT%models\courses\step.ground" --drive 1500 --time 8 --print 2 --reach 5
     if errorlevel 1 (
         echo BELT STEP CLIMB FAILED for %1.
+        popd
+        exit /b 1
+    )
+    rem And drive over rolling ground given as height posts, on soil cells.
+    "%BUILD%\belt_sim_%1.exe" "%ROOT%models\%1.mech" --ground "%ROOT%models\courses\rolling.ground" --drive 1500 --time 8 --print 2 --reach 15
+    if errorlevel 1 (
+        echo BELT ROLLING COURSE FAILED for %1.
+        popd
+        exit /b 1
+    )
+    rem Ground that yields: three passes in one rut, against the shoe band's from
+    rem the m113 run above; a turn, which presses new ground at the belts' sides;
+    rem and rolling ground of the same soil.
+    for %%S in (loam clay sand) do (
+        "%BUILD%\belt_sim_%1.exe" "%ROOT%models\%1.mech" --ground "%ROOT%models\courses\%%S.ground" --drive 1500 --time 8 --print 4 --passes 3 --match-ruts "%BUILD%\ruts_%%S.txt"
+        if errorlevel 1 (
+            echo BELT SOIL COURSE %%S FAILED for %1.
+            popd
+            exit /b 1
+        )
+    )
+    rem Drawbar pull against slip, percent; at 20 against the shoe band's.
+    for %%S in (loam clay sand) do (
+        for %%P in (0 5 40) do (
+            "%BUILD%\belt_sim_%1.exe" "%ROOT%models\%1.mech" --ground "%ROOT%models\courses\%%S.ground" --slip %%P --print 5
+            if errorlevel 1 (
+                echo BELT DRAWBAR PULL on %%S at %%P%%%% slip FAILED for %1.
+                popd
+                exit /b 1
+            )
+        )
+        "%BUILD%\belt_sim_%1.exe" "%ROOT%models\%1.mech" --ground "%ROOT%models\courses\%%S.ground" --slip 20 --print 5 --match-pull "%BUILD%\pull_%%S_20.txt"
+        if errorlevel 1 (
+            echo BELT DRAWBAR PULL on %%S at 20%%%% slip FAILED for %1.
+            popd
+            exit /b 1
+        )
+    )
+    "%BUILD%\belt_sim_%1.exe" "%ROOT%models\%1.mech" --ground "%ROOT%models\courses\loam.ground" --drive 1500 --steer 6000 --time 6 --print 2
+    if errorlevel 1 (
+        echo BELT TURN ON SOIL FAILED for %1.
+        popd
+        exit /b 1
+    )
+    "%BUILD%\belt_sim_%1.exe" "%ROOT%models\%1.mech" --ground "%ROOT%models\courses\rolling_loam.ground" --drive 2500 --time 8 --print 2 --reach 20
+    if errorlevel 1 (
+        echo BELT ROLLING SOIL FAILED for %1.
         popd
         exit /b 1
     )

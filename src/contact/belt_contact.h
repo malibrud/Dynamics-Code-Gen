@@ -77,6 +77,7 @@ typedef struct {
     double vEps;           // friction regularization speed
     double dt;             // the caller's step, for semi-implicit friction (0 = explicit)
     int    enableFriction;
+    int    wheelsOnly;     // the ground is somebody else's to compute (soil_contact.h)
     // Per station, from the design pose (beltContactSpacing): the length of
     // belt it stands for. Fixed, so the weights cannot make a force
     // non-conservative by changing with the shape.
@@ -204,7 +205,7 @@ static void beltContactFext( const Model *mdl, const BeltContactParams *bp, cons
         // A chord is skipped when neither end is near enough for any point of
         // it to touch: d is 1-Lipschitz, and no sample is more than half the
         // chord from the nearer end.
-        if ( mb->hasPad && mdl->ground.has ) {
+        if ( mb->hasPad && mdl->ground.has && !bp->wheelsOnly ) {
             double dPrev = 1e30, nrm[3];
             for ( int s = 0 ; s < n ; s++ ) {
                 const double *p0 = pos + 3 * ( s0 + s );

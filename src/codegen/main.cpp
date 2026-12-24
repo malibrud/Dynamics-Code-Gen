@@ -161,6 +161,7 @@ int main( int argc, char **argv ) {
     gen_solve_qdd( f, &sys );
     gen_observe( f, &sys );
     gen_belt_stations( f, belts );
+    gen_belt_bend( f, belts );
     fclose( f );
 
     return 0;

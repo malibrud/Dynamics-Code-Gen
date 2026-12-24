@@ -53,6 +53,9 @@ typedef struct {
     int    rootQi, rootVi;
     double rho;           // mass per unit length (shoe mass / pitch)
     double jrho;          // rotary inertia about y per unit length (shoe Iyy / pitch)
+    double EI;            // bending stiffness of the lower run between its first and
+                          // last nodes, N m^2 (0 = none); what it stands for is
+                          // in belt_geom.hpp, beltBendEnergy
     double y;             // band plane, root frame
 
     BeltEnd end[ 2 ];

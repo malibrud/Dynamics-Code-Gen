@@ -410,9 +410,12 @@ c 1.4e4
 l0 0.52
 
 # ---------------------------------------------------------------------------
-# The two ALE belts. Same rollers, material and pads as m113's bands; 11 nodes
-# put one about every 0.33 m along the 3.95 m lower run, roughly two per
-# road-wheel spacing.
+# The two ALE belts. Same rollers, material and pads as m113's bands. 15 nodes:
+# one at each road wheel and one 0.14 m either side, shifted 0.046 m forward
+# because that is how far the trailing arms swing the wheels under the vehicle's
+# weight. bend 75 N m^2 stands for the shoes being straight over their 0.154 m
+# pitch. Both numbers come from tools/track_strip.py, not from this vehicle's ruts:
+# see "Bending stiffness" in README.md.
 # ---------------------------------------------------------------------------
 
 track band_L
@@ -434,7 +437,10 @@ thickness 0.03
 kn 2.5e6
 kt 2e5
 mu 0.8
-ale 11
+ale wheels 0.14 0.046
+stations 49
+wrap 9
+bend 75
 
 track band_R
 root 0
@@ -455,7 +461,10 @@ thickness 0.03
 kn 2.5e6
 kt 2e5
 mu 0.8
-ale 11
+ale wheels 0.14 0.046
+stations 49
+wrap 9
+bend 75
 
 # ---------------------------------------------------------------------------
 # GROUND. Flat, at z = -0.55: the settled lower run rests on the road wheels

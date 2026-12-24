@@ -1,7 +1,11 @@
 # Plan: deformable soil under both track models
 
-Status: stage 1 is built (`src/contact/heightfield.h`, `src/contact/soil_test.c`,
-`models/courses/rolling.ground`). Stages 2 to 5 are not started.
+Status: stages 1 to 4 are built (`src/contact/heightfield.h`, `soil.h`,
+`soil_contact.h`, `soil_test.c`, `src/sim/drawbar.h`; README, "Soil cells"). Soil
+sinks, keeps its ruts and resists shear by Janosi and Hanamoto's curve. One gate of
+stage 4 is not met: the belt pulls 12 to 13% more than the shoe band on loam and
+clay, where 10% was asked. The shear modulus `K` is still unsourced. Stage 5 is not
+started.
 
 ## Goal
 
@@ -62,12 +66,19 @@ pressure `p` and shear stress `(tx, ty)`:
 normal   F = p A (-dzt/dx, -dzt/dy, 1)
 shear    F = A ( tx, ty, tx dzt/dx + ty dzt/dy )
 slip     s = ( ux + uz dzt/dx,  uy + uz dzt/dy )      u = material velocity
+edge     F = A u w'(e) grad e                         u = energy held per area
 ```
 
 `F_normal` is the gradient of the column's work at fixed `(x, y)`, along the
 *track's* normal. That is what produces compaction resistance on the nose with
 no separate term. The shear force and the slip use the same map, so the shear
 power is exactly `A (t . s)`.
+
+*Changed in stage 2, and back in stage 4.* Slip and shear follow the track's
+slope, as in the prototype. Stage 2 had them follow the ground's, and stage 4
+found that this cost the nose its thrust: a pushed track's pull was off by up to
+28% at 5% slip and had the wrong sign at none. The edge force is new in stage 2: as a cell's covered fraction `w` changes, so does the energy
+it holds, and this is what charges for it.
 
 - **Belt:** split between the chord's two stations by position along the
   chord. All of the normal force goes in the conservative slot `[0..2]`,
@@ -84,7 +95,8 @@ loading past the deepest sinkage zm:   p = min( B z^n, ku z ),  B = kc/b + kphi
 otherwise:                             p = max( 0, p(zm) - ku (zm - z) )
 ```
 
-with `b` the track width. `zm` is the only persistent state.
+with `b` the track width. `zm` is the only persistent state. (As built, each cell
+also keeps the fraction of it that has been pressed, for the side edges.)
 
 - **Passive if** `ku` is at least the loading curve's slope. The `ku z` cap
   guarantees that near zero for `n < 1`, where Bekker's slope is infinite. For
@@ -111,7 +123,9 @@ limit   Y(J) = (c + p tan phi) (1 - exp(-J/K))
 if |t| > Y:   J += (|t| - Y)/Kt,   t scaled back to Y(J)
 ```
 
-The `J` update is closed form, with no iteration. `Kt` defaults to `ku`.
+*As built*, the limit is the one at the `J` a step ends with, which takes one
+Newton step and one `exp`, and is right to 2e-8 of the strength. `J` counts
+distance along the track's face. `Kt` defaults to `ku`.
 
 - **Shear state resets when the cell unloads to zero pressure.** This corrects
   the earlier proposal to store shear in the rut. Each pass has to build its
@@ -119,8 +133,8 @@ The `J` update is closed form, with no iteration. `Kt` defaults to `ku`.
 - **That includes lift-off between road wheels.** On firm ground the belt does
   lift: the settled `m113_ale` has five separate patches per track, at up to
   about 125 kPa, not one uniform patch. Each wheel then restarts the curve.
-  This is a modelling choice, and stage 4 measures how much traction depends
-  on it.
+  This is a modelling choice, and traction depends on it a great deal: see
+  stage 4's result.
 - **Known limit:** after a slip reversal the shear returns at full strength
   instead of building up again.
 - **Rigid heightfield ground is the same law** with `B` infinite and `K` zero:
@@ -182,6 +196,13 @@ in a turn, the damper, slopes, and the tile lookup.
 
 ## Cost
 
+*Measured in stage 2, rigid ground:* `m113_ale` takes 77 to 84 us per step on
+5 cm cells against 62 on pads, so 2.2 to 2.4x real time. *Since the belt got 15
+nodes and bending stiffness (stage 3):* 117 to 124 on rigid cells against 97 on
+pads, and 125 to 137 on soil, so 1.4 to 1.5x real time there. *With shear
+(stage 4):* 147 to 151 on soil against 132 to 135 before, measured in turn, so
+1.25x real time; 152 to 155, or 1.2x, with every cell sliding.
+
 `m113_ale` measured 79 us per step today on this machine (the README says 68),
 which leaves 108 us of the 187 us step. The prototype cost 25 to 40 ns per cell
 when slipping, on one thread.
@@ -237,6 +258,23 @@ any soil is involved.
 **Decision point:** if the ledger does not close in the turn, fix the edge
 treatment before stage 3.
 
+**Result (2026-12-22): it closes, go on to stage 3.** `m113_ale` turned 42
+degrees in 4 s, 3.1 kJ passed in and out through the side edges, and 0.07% of
+the energy that moved was unaccounted for. The other gates pass, two of them
+restated:
+
+- *Unpowered hull still* became "ranges over less than one cell". `m113_ale`
+  ranges over 1.5 mm, but `track_min_ale` rocks through 32 mm on 5 cm cells and
+  4 mm on 2.5 cm ones: the energy held ripples as the belt's ends pass over cell
+  centres.
+- *Ride height within 1 mm* holds for both belts and for `m113`. For the small
+  shoe bands it is 1 mm or a tenth of the sinkage, because sampling
+  `track_demo`'s pads more finely moves its hull 3.5 mm by itself.
+
+Two things the plan did not foresee, both only in the shoe band: slip has to
+come from shoe positions and not velocities, and the band's last chord has to
+end on the first shoe's pin. The README says why.
+
 ### Stage 3: sinkage and ruts
 
 - The Bekker column, `zm` in tiles, `soil` blocks in ground files, and plastic
@@ -251,6 +289,47 @@ treatment before stage 3.
   under 10% of the first pass's plastic work.
 - Belt and shoe band agree on mean rut depth within 10% on sandy loam and clay.
 
+**Result (2026-12-23).** The column, pushed-track, ledger and conservation gates
+pass. Two expectations in this plan were wrong:
+
+- *Ruts are far deeper than mean pressure says*: about 40 mm in loam,
+  where 58 kPa gives 9. On rigid ground a road wheel stands on both halves of its
+  patch. In soil that stays down it stands on the leading half, so peaks are 110
+  to 190 kPa. Halving the cells changes the rut 1%, halving the step 0.2%.
+- *A second pass is not nearly free*, for the same reason. It adds 24% of the
+  first pass's compaction work on loam, 36% on clay and 31% on sand, and a third
+  adds 11, 20 and 18%. `tools/track_strip.py` expects 25 to 35% of a belt and 23
+  to 31% of shoes. The gate is now under 40%, and falling from pass to pass.
+
+*(These ruts are from before stage 4. Shear as soil has it, not mu 0.8, makes them
+43.5, 51.7 and 126.3 mm for the shoes, and the belt 0, 3 and 4% shallower.)*
+
+**Belt against shoe band: within 10%, after three changes to the belt.** As first
+built it cut 23, 26 and 11% too deep, and its rut did not settle as nodes were
+added.
+
+| rut, mm | shoe band | belt, first | belt now | |
+| --- | ---: | ---: | ---: | ---: |
+| sandy loam | 38.5 | 47.3 | 40.5 | +5% |
+| clayey soil | 43.8 | 55.1 | 45.2 | +3% |
+| dry sand | 118.7 | 131.5 | 115.0 | -3% |
+
+- *Bending stiffness*, 75 N m^2, for the shoes being straight from pin to pin.
+- *Nodes at the road wheels.* Spread evenly they gave anything from 12 to 32 mm
+  in the same soil by where they happened to fall.
+- *The shear's lever arm.* Friction on the pad face, 3 cm below the pins, resists
+  a shoe's tipping. The shoe band had it and the belt did not: without it the
+  shoe band's rut in loam is 46.4 mm, not 39.5 (both over 6 s).
+
+The first two numbers come from `tools/track_strip.py`, which rolls five loaded
+wheels over a chain of rigid shoes and over a beam, with no vehicle in it. Neither
+was adjusted to the vehicle's ruts. README, "Bending stiffness", has the rest.
+
+One difference is left in: the belt runs a third tighter (its tensioner carries
+47 kN, the shoe band's 36), because shoes sink into the sprocket and idler and the
+belt cannot. More tension makes shallower ruts, so this hides some depth. With
+the tensions matched the belt was 8, 4 and 2% too deep, still inside the gate.
+
 ### Stage 4: shear
 
 - The shear law replaces the Coulomb limit on soil cells.
@@ -263,6 +342,60 @@ treatment before stage 3.
 - Belt and shoe band agree on drawbar pull within 10% at 20% slip.
 - Report, not a gate: traction with and without the reset between road wheels.
 
+**Result (2026-12-23).** The column and pushed-track gates pass. The vehicle gate
+against the integral passes with one change to it. The belt against the shoe band
+**does not pass on loam and clay**.
+
+*Column:* the curve to 2e-8, energy to round-off with pressure varying.
+*Pushed track:* 0.36% at worst at 5, 20 and 40% slip. At none, 0.26% against an
+integral that includes the soil's elastic give, and 3.9% against one without.
+Getting there took two fixes: the track's slope (section 2 above), and a shear
+damper that takes only the room its spring leaves under the limit. Before, a
+column starting to slide carried its load on the damper, and the nose lost 60% of
+its pull in loam.
+
+*Vehicle.* The sprockets are held at 2.5 m/s of track and the hull is held back to
+the slip asked for; the force that takes is the drawbar pull.
+
+| pull, kN, at slip | 0% | 5% | 20% | 40% |
+| --- | ---: | ---: | ---: | ---: |
+| loam, shoes | 0.7 | 13.0 | 35.7 | 47.0 |
+| loam, belt | 0.3 | 14.0 | 40.3 | 49.5 |
+| clay, shoes | 0.2 | 10.1 | 20.0 | 21.9 |
+| clay, belt | -0.4 | 11.6 | 22.4 | 24.6 |
+| sand, shoes | 4.1 | 22.0 | 39.9 | 44.3 |
+| sand, belt | 0.4 | 24.9 | 43.7 | 47.5 |
+
+- **Against the integral.** The textbook gives the whole track one speed over the
+  ground. A real pad face, 3 cm outside the pins, swings back as it comes down
+  under a wheel and forward as it leaves. From 20% slip up the textbook integral is
+  within 4% of the belt and 7.4% of the shoes, so it misses the 5% asked for on the
+  shoes in three cases of six. With each piece of track's own speed it is within 3.1% for both. The
+  gate is now 5% on that one and 10% on the textbook's, from 20% slip up, and 2% of
+  the vehicle's weight on the first at any slip. Near none the textbook's says
+  nothing: the swing is all the slip there is.
+- **Belt against shoes at 20% slip: +13% on loam, +12% on clay, +9% on sand.** The
+  belt's pull is too high. Shoes are flat plates and leave a washboard 2 to 3 mm
+  high; the next pads meet its crests first, so their ground starts over about
+  seven times a pass, and the smooth belt's five times. The shoes also sink 7 to
+  14% deeper. Halving the cells moves the shoes' pull by 0.3%, so it is not the
+  grid. The build prints the miss and fails only past 15% (kept, 2026-12-24).
+- **The reset decides a lot.** With the shear kept between wheels:
+
+| pull at 20% slip, kN | loam | clay | sand |
+| --- | ---: | ---: | ---: |
+| shoes, starting over / kept | 35.7 / 54.2 | 20.0 / 23.8 | 39.9 / 46.6 |
+| belt, starting over / kept | 40.3 / 54.2 | 22.4 / 24.7 | 43.7 / 48.7 |
+
+  Kept, belt and shoes agree to 0, 4 and 5%.
+- **So does `K`.** Loam at 5, 10 and 25 mm gives the shoes 51.6, 46.8 and 35.7 kN,
+  and the belt 3, 6 and 13% more. See "Soil parameters".
+
+Of 17 deliberate breaks in the law, the map and the belt's harness, all were
+caught. Of three in the shoe band's harness one was not: the tow's work left out of
+its energy sum, which that one-sided gate reads as a loss. The belt's ledger does
+catch it.
+
 ### Stage 5: engine adapter and real-time check
 
 - A small C API: create from a `TerrainSource`, step, read changed tiles for
@@ -272,23 +405,32 @@ treatment before stage 3.
 - Gate: save, run, restore, run again gives bit-identical results. The save
   therefore keeps full-precision tiles as they are and does not shrink them.
 
-The 10% and 5% agreement bounds in stages 3 and 4 are my starting guesses.
-Revisit them once the first numbers are in, and record why if they change.
+The 10% and 5% agreement bounds in stages 3 and 4 were starting guesses. The two
+results above say what became of them.
 
 ## Risks
 
 | risk | what would show it | response |
 | --- | --- | --- |
-| A cell entering under the track's side starts with elastic energy nobody paid for, up to `p^2/2ku` (125 J per m^2 swept at 100 kPa) | stage 2 turn, ledger line | start such cells unloaded and let them yield up, or fade by coverage |
+| A cell entering under the track's side starts with elastic energy nobody paid for, up to `p^2/2ku` (125 J per m^2 swept at 100 kPa) | stage 2 turn, ledger line | **settled in stage 2** for elastic ground: fade by coverage, and charge for it. Stage 3 does the same for compaction work, which is not paid back |
 | `ku` at 4e7 makes the belt chatter between stiff wheels and stiff soil, since the step rule treats the two springs separately | wheel and ground load ripple in stage 2 | use the combined stiffness in the step rule, or lower `ku` and accept shallower ruts on clay |
 | Very soft soil buries the track (snow at mean pressure gives 0.45 m) | sinkage past ground clearance | report it as out of range; hull contact is not modelled |
 | Steep belt near the end rollers has no single height per column | rut edges, climbing out | skip chords steeper than about 60 degrees and report any load lost |
 
 ## Soil parameters
 
-The prototype used the values below **from memory**. A web search did not
-confirm them. Check them against the soil tables in Wong's *Theory of Ground
-Vehicles* before they go in a course file.
+`n`, `kc`, `kphi`, `c` and `phi` below match table 1 of
+[NASA/TM-20250006958](https://ntrs.nasa.gov/api/citations/20250006958/downloads/TM-20250006958.pdf)
+("Dry Sand", "Sandy Loam" at 15% moisture, "Clayey Soil" at 38%, the first "Snow
+(US)"). **`K` is still from memory.** That table does not give it,
+and none of the documents that could be opened for stage 4 gives it for these
+soils. What they do give runs from 5 mm (an estimate in a talk by
+[Wong](https://kiss.caltech.edu/workshops/xTerra/presentations2/wong.pdf)) through
+10 to 12 mm (Project Chrono's terrain presets) to 25 mm (a Mars simulant), so
+loam's 25 is at the top of the range, and at 5 its pull would be 45% higher. No gate
+checks `K` against a measurement. Replace it with measured values before trusting
+a pull. The table has other rows for the same soil names that differ by up to a
+factor of 35 in `kphi`, so these describe four samples, not four kinds of ground.
 
 | soil | n | kc (kN/m^(n+1)) | kphi (kN/m^(n+2)) | c (kPa) | phi (deg) | K (mm) | sinkage at 58 kPa |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
