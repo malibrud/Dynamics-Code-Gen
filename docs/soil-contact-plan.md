@@ -1,11 +1,12 @@
 # Plan: deformable soil under both track models
 
-Status: stages 1 to 4 are built (`src/contact/heightfield.h`, `soil.h`,
-`soil_contact.h`, `soil_test.c`, `src/sim/drawbar.h`; README, "Soil cells"). Soil
-sinks, keeps its ruts and resists shear by Janosi and Hanamoto's curve. One gate of
-stage 4 is not met: the belt pulls 12 to 13% more than the shoe band on loam and
-clay, where 10% was asked. The shear modulus `K` is still unsourced. Stage 5 is not
-started.
+Status: all five stages are built (`src/contact/heightfield.h`, `soil.h`,
+`soil_contact.h`, `soil_engine.h`, `soil_test.c`, `src/sim/drawbar.h`,
+`src/engine`; README, "Soil cells"). Soil sinks, keeps its ruts, resists shear by
+Janosi and Hanamoto's curve, and is reached from a game engine through a C interface
+that holds real time. One gate of stage 4 is not met: the belt pulls 12 to 13% more
+than the shoe band on loam and clay, where 10% was asked. The shear modulus `K` is
+still unsourced. The interface has not been run inside a real engine yet.
 
 ## Goal
 
@@ -404,6 +405,35 @@ catch it.
   with the worst step reported.
 - Gate: save, run, restore, run again gives bit-identical results. The save
   therefore keeps full-precision tiles as they are and does not shrink them.
+
+**Result (2026-12-25).** Both gates pass. The interface (`src/engine/track_engine.h`)
+wraps a whole vehicle on its ground, not the soil alone: "step" means nothing to an
+engine without the vehicle.
+
+*Time*, 30 m over rolling loam at 5 cm: 138 to 146 us a step on average against
+187.4. The worst step is 187 to 205 us of its own work, at most 5 in 42 682 over 187.4;
+filling several tiles at once did not turn out to need spreading. The worst 60 Hz
+frame is 15.3 of 16.7 ms by itself. Windows interrupting took it to 24 ms on this
+desktop, so an engine should let the vehicle run a frame behind.
+
+*Restore* is exact to the last byte of the state, in the same vehicle or another, with
+tiles being recycled. Keeping full-precision tiles was not enough for that: the pool's
+slots, ages and free list have to come along, since they decide which rut is rounded
+next.
+
+Not foreseen by this plan:
+
+- *The stack.* The generated dynamics needs 1 MB of it, all a Windows thread has by
+  default, and running out ends the process silently. `trkStep` looks first and refuses.
+- *The parking brake* was sized for the sprocket, 0.9 kg m^2, and not for the belt it
+  drives, 82. It wound up 15 mm on a 12% grade and the vehicle rocked for 6 s. Fixed
+  for `belt_sim` too.
+- *Edits reach two posts past what was edited*, because the surface is smooth, and
+  cells under a track there have to be met afresh, or the damper takes the jump for a
+  speed.
+
+Of 19 deliberate breaks 18 were caught at once. The other, an edit that forgot those
+two posts, is caught since the test looks at the tile beside.
 
 The 10% and 5% agreement bounds in stages 3 and 4 were starting guesses. The two
 results above say what became of them.

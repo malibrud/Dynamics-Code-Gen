@@ -1495,16 +1495,8 @@ int main( int argc, char **argv ) {
             fprintf( stderr, "sim: %s\n", err );
             return 1;
         }
-        mdl.ground.has     = 1;
-        mdl.ground.terrain = g.terrain;
-        mdl.ground.nsoil   = g.nsoil;
-        memcpy( mdl.ground.soil, g.soil, sizeof g.soil );
-        if ( g.kn > 0 ) mdl.ground.kn = g.kn;
-        if ( g.mu >= 0 ) mdl.ground.mu = g.mu;
-        else if ( mdl.ground.mu <= 0 ) mdl.ground.mu = 0.8;
-        if ( mdl.ground.kn <= 0 ) {
-            fprintf( stderr, "sim: %s gives no 'kn' and %s has no ground of its own to keep it from\n",
-                     gGroundPath, path );
+        if ( modelUseGround( &mdl, &g, gGroundPath, err, sizeof err ) ) {
+            fprintf( stderr, "sim: %s\n", err );
             return 1;
         }
         printf( "sim: %s: on %s (%s, %d primitives)\n", path, gGroundPath,

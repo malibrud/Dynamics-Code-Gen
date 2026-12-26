@@ -40,21 +40,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../model/model.h"
+#include "terrain_source.h"
 
 // ---------------------------------------------------------------------------
 // The source
 // ---------------------------------------------------------------------------
 
-typedef struct {
-    void  *user;
-    double x0, y0;       // world position of post (0, 0)
-    double dx;           // post spacing, both ways
-    // Copies the block of ni x nj posts starting at (i0, j0): h[ i + ni*j ] is
-    // the height of post (i0 + i, j0 + j) and mat[ i + ni*j ] its material.
-    // Returns 0 on success. Nonzero means the block is not available (off the
-    // map, or not streamed in yet) and the outputs are ignored.
-    int  (*posts)( void *user, int i0, int j0, int ni, int nj, float *h, unsigned char *mat );
-} TerrainSource;
+// TerrainSource itself is in terrain_source.h, which is all an engine has to see.
 
 // Splits a world coordinate into the post interval holding it and the fraction
 // along it, t in [0, 1]. The one place this is done, so that the direct
@@ -142,6 +134,7 @@ typedef struct {
     int           ti, tj;    // tile index: cells [ ti*HF_TILE, (ti+1)*HF_TILE )
     int           next;      // next tile in this hash bucket, or on the free list
     int           used;
+    int           stale;     // the surface has to be fetched again before the next use
     unsigned      stamp;     // the step that last touched it
     long          gen;       // which fill this is, never 0: tells whoever keeps state
                              // beside a tile that the slot has a new one in it
@@ -263,6 +256,31 @@ static int hfFillTile( TileGrid *g, HfTile *t ) {
     return 0;
 }
 
+// The tile (ti, tj) if the pool has it, without touching anything: for looking,
+// where tileGet is for using. -1 if it is not there.
+static int tileFind( const TileGrid *g, int ti, int tj ) {
+    int k = g->bucket[ hfHash( ti, tj ) % g->nHash ];
+    while ( k >= 0 && ( g->tile[k].ti != ti || g->tile[k].tj != tj ) ) k = g->tile[k].next;
+    return k;
+}
+
+// Fetches a tile's surface again, in place: the terrain has changed, or the tile
+// is known only by its index so far. If the source has nothing there now, the
+// tile stays stale and every touch asks again.
+static int tileRefresh( TileGrid *g, HfTile *t ) {
+    t->stale = hfFillTile( g, t );
+    if ( t->stale ) g->nMiss++;
+    return t->stale;
+}
+
+static HfTile *hfUse( TileGrid *g, int k ) {
+    HfTile *t = &g->tile[k];
+    if ( t->stale && tileRefresh( g, t ) ) return NULL;
+    t->stamp = g->step;
+    g->last = k;
+    return t;
+}
+
 static void hfUnlink( TileGrid *g, int k ) {
     int *p = &g->bucket[ hfHash( g->tile[k].ti, g->tile[k].tj ) % g->nHash ];
     while ( *p != k ) p = &g->tile[ *p ].next;
@@ -274,14 +292,12 @@ static void hfUnlink( TileGrid *g, int k ) {
 // nothing there, or the pool is full of tiles touched this step.
 static HfTile *tileGet( TileGrid *g, int ti, int tj ) {
     if ( g->last >= 0 ) {
-        HfTile *t = &g->tile[ g->last ];
-        if ( t->used && t->ti == ti && t->tj == tj ) { t->stamp = g->step; return t; }
+        const HfTile *t = &g->tile[ g->last ];
+        if ( t->used && t->ti == ti && t->tj == tj ) return hfUse( g, g->last );
     }
     const unsigned b = hfHash( ti, tj ) % g->nHash;
-    for ( int k = g->bucket[b] ; k >= 0 ; k = g->tile[k].next ) {
-        HfTile *t = &g->tile[k];
-        if ( t->ti == ti && t->tj == tj ) { t->stamp = g->step; g->last = k; return t; }
-    }
+    for ( int k = g->bucket[b] ; k >= 0 ; k = g->tile[k].next )
+        if ( g->tile[k].ti == ti && g->tile[k].tj == tj ) return hfUse( g, k );
 
     // Not here. A free tile, or the one untouched longest.
     int k = g->freeHead;
@@ -307,6 +323,7 @@ static HfTile *tileGet( TileGrid *g, int ti, int tj ) {
         return NULL;
     }
     t->used = 1;
+    t->stale = 0;
     t->stamp = g->step;
     t->next = g->bucket[b];
     g->bucket[b] = k;

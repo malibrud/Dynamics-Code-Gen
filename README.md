@@ -316,6 +316,9 @@ directly, rather than shelling out to a C compiler.
   `dt²`. All eight report 2.000 and 4.000 to three digits, `satellite` included,
   which is the only thing that exercises the quaternion path. Track models get
   the contact-in-the-loop settling run instead.
+- `src/engine` — a small C interface that puts an ALE-belt vehicle and its ground
+  in a game engine (`track_engine.h`), and its test. See
+  [In a game engine](#in-a-game-engine).
 - `src/numeric` — an earlier, currently non-building attempt at a runtime
   (non-generated) numeric implementation of the same algorithms. Kept for
   reference; `system.h` was removed mid-refactor and never replaced, so this
@@ -1891,8 +1894,7 @@ terrain, a world-fixed grid of 5 cm cells. Each cell under a track is one
 vertical column (`soil.h`) that answers with a pressure and a shear stress. The
 ground can then remember things: friction that holds, and ruts. A column is
 either rigid ground, an elastic spring, or [soil that yields](#ruts).
-[docs/soil-contact-plan.md](docs/soil-contact-plan.md) has the design and what
-comes next.
+[docs/soil-contact-plan.md](docs/soil-contact-plan.md) has the design.
 
 ```
 belt_sim_m113_ale.exe m113_ale.mech --cells 0.05                  # any plane, on cells
@@ -2036,6 +2038,62 @@ where the belt's does five times. The build prints the miss and fails past 15%.
 moves by a third over the range that was found (5 to 25 mm). The pulls above show
 that the model follows its formulas, not what an M113 pulls.
 `docs/soil-contact-plan.md` has the details.
+
+### In a game engine
+
+`src/engine/track_engine.h` is a plain C interface to one tracked vehicle on ground
+that yields. The engine supplies height posts and a material per post through a
+callback, and gets back poses, the belts, and the tiles whose ruts have changed.
+
+```c
+TerrainSource src = { myLandscape, x0, y0, postSpacing, copyPosts };
+TrackEngine *v = trkCreate( "m113_ale.mech", "loam.ground", &src, NULL, err, sizeof err );
+trkPlace( v, x, y, heading );
+trkStep( v, &controls, frameSeconds );               // every frame, then draw:
+trkPoses( v, poses, n );  trkBelt( v, 0, points, m );
+trkChangedTiles( v, tiles, k );  trkReadTile( v, tiles[0][0], tiles[0][1], &tile );
+```
+
+Compile `track_engine.c` and the generated `dynamics_m113_ale.c` and link both. The
+header says what each call does; these are the parts that can surprise:
+
+- **It needs a thread with 4 MB of stack.** The generated dynamics keeps 1 MB of
+  temporaries there, as much as a whole Windows thread gets by default. `trkStep`
+  looks first and returns an error; without that the process dies without a word.
+- **It takes most of a core**: 13 of every 16.7 ms at 60 Hz.
+- **One binary holds one model**, and vehicles do not share ground: each has its own
+  ruts.
+- **Edited terrain** has to be reported with `trkTerrainEdited`. Ruts ride on the new
+  surface, or are wiped where the ground is new. Raised at once under the vehicle,
+  rigid ground lifts it by as much, but loam is mostly pressed down again (6 mm of
+  50).
+- **What is drawn is our surface, not the engine's.** It is smooth through the posts
+  where engines draw flat triangles, and differs by about `curvature * spacing^2 / 8`.
+
+| `m113_ale`, 30 m over rolling loam, 5 cm cells | |
+| --- | ---: |
+| mean step, against the 187.4 us it stands for | 138 to 146 us (1.3x real time) |
+| worst step, its own work | 187 to 205 us |
+| worst 60 Hz frame of 16.7 ms, its own work | 15.3 ms |
+| worst 60 Hz frame, with Windows interrupting | 16 to 24 ms |
+| save: size, time to write, to restore | 0.4 MB, 1 ms, 1 ms |
+
+"Its own work" is the least each step took over three runs of the same drive, which
+restoring a save makes possible: the runs are the same to the bit.
+
+**Saving is exact.** A run restored and continued ends on the same bytes as one that
+was never interrupted. That takes more than the ruts. Tiles far behind are stored
+rounded, so which tile is put away next is part of the state too.
+
+**What is checked** (`engine_test.cpp`, which sees only the public header). Driven
+through the interface, the vehicle is where `belt_sim` has it at every 100th of
+16 000 steps, to the bit, so that harness's checks of energy, ruts and pull hold here
+too. Saves are repeated with tiles being recycled all the time, by the same vehicle
+and by another; damaged ones are refused. An engine drawing only the tiles it is told
+about has every rut right. The vehicle stands and drives off 9.4 km out, 1500 m up
+and on a 12% grade.
+
+It has not been run inside a real game engine.
 
 ## Force elements and points of interest
 

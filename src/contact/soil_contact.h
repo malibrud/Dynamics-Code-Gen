@@ -164,6 +164,7 @@ typedef struct {
 typedef struct {
     long     gen;            // the tile fill this belongs to
     int      rutted;         // something in it has yielded
+    int      listed;         // it is in SoilContact::changed; only a rutted one ever is
     SoilCell c[ HF_TILE * HF_TILE ];
 } SoilTile;
 
@@ -177,6 +178,7 @@ typedef struct {
     int            ti, tj, next;
     unsigned short zm[ HF_TILE * HF_TILE ];
     unsigned char  wm[ HF_TILE * HF_TILE ];
+    unsigned char  listed;
 } SoilSaved;
 
 typedef struct {
@@ -214,6 +216,8 @@ typedef struct {
     SoilSaved *saved;        // tiles put away, hashed by index
     int        nsaved, maxSaved, bin[ SOIL_BINS ];
     int        lost;         // tiles whose ruts found no memory
+    int      (*changed)[2];  // tiles whose ruts have changed since they were last asked for (soil_engine.h)
+    int        nchanged, maxChanged;
     int        keepShear;    // a study: a cell the track lifts off and comes back to is still sheared
 } SoilContact;
 
@@ -222,6 +226,7 @@ static void soilContactFree( SoilContact *sc ) {
     free( sc->tile );
     free( sc->hit );
     free( sc->saved );
+    free( sc->changed );
     memset( sc, 0, sizeof *sc );
 }
 
@@ -256,6 +261,22 @@ static void soilPutAway( void *user, int slot ) {
         v->zm[q] = (unsigned short)fmin( st->c[q].rut.zm / SOIL_ZM + 0.5, 65535 );
         v->wm[q] = (unsigned char)( st->c[q].wm * 255 + 0.5 );
     }
+    v->listed = (unsigned char)st->listed;
+}
+
+// Adds a tile to the list of changed ones. Without memory it is not listed, and
+// the next change to it tries again.
+static int soilList( SoilContact *sc, int ti, int tj ) {
+    if ( sc->nchanged == sc->maxChanged ) {
+        const int m = sc->maxChanged ? 2 * sc->maxChanged : 256;
+        int (*more)[2] = realloc( sc->changed, m * sizeof *more );
+        if ( !more ) return 0;
+        sc->changed = more;
+        sc->maxChanged = m;
+    }
+    sc->changed[ sc->nchanged ][0] = ti;
+    sc->changed[ sc->nchanged++ ][1] = tj;
+    return 1;
 }
 
 // The tile and what is remembered about its cells, both made on first touch.
@@ -271,6 +292,7 @@ static const HfTile *soilTileGet( SoilContact *sc, int ti, int tj, int *slot ) {
         const SoilSaved *v = soilFindSaved( sc, ti, tj );
         if ( v ) {
             st->rutted = 1;
+            st->listed = v->listed;
             for ( int q = 0 ; q < HF_TILE * HF_TILE ; q++ ) if ( v->zm[q] ) {
                 st->c[q].rut.zm = v->zm[q] * SOIL_ZM;
                 st->c[q].rut.zp = -1;
@@ -490,6 +512,8 @@ static int soilContactSolve( SoilContact *sc, SoilStats *out ) {
         // then pays for the difference.
         if ( a.sunk > 0 && w < q->wm ) q->wm = (float)( ( q->wm * ( q->rut.d - a.sunk ) + w * a.sunk ) / q->rut.d );
         if ( par->B > 0 ) sc->tile[ h->slot ].rutted = 1;
+        if ( a.sunk > 0 && !sc->tile[ h->slot ].listed )
+            sc->tile[ h->slot ].listed = soilList( sc, sc->grid.tile[ h->slot ].ti, sc->grid.tile[ h->slot ].tj );
 
         // The rate at which the edge takes the cell over. grad e is across the
         // chord, so a belt's flow drops out of it. New ground costs its
@@ -995,33 +1019,46 @@ typedef struct {
     SoilPlane plane;
 } SoilGround;
 
-// Starts soil contact on the model's own terrain, a 'heightfield' or a
-// 'plane'. Returns 0 on success.
-static int soilContactOpen( SoilContact *sc, SoilGround *g, const Model *mdl, double cs, char *err, int errSize ) {
-    const ModelTerrain *tn = &mdl->ground.terrain;
-    TerrainSource src;
-    memset( g, 0, sizeof *g );
+// Starts soil contact on terrain from 'src', whose materials are the ones the
+// model's 'soil' lines name. Returns 0 on success.
+static int soilContactOpenOn( SoilContact *sc, const TerrainSource *src, const Model *mdl, double cs, int maxTiles, char *err, int errSize ) {
     if ( soilContactCheckModel( mdl, cs, err, errSize ) ) return 1;
-    if ( tn->kind == TERRAIN_HEIGHTFIELD ) {
-        if ( terrainSourceOpen( tn, &g->file, &src, err, errSize ) ) return 1;
-    } else if ( tn->kind == TERRAIN_PLANE && tn->n[2] > 0.1 ) {
-        for ( int k = 0 ; k < 3 ; k++ ) g->plane.n[k] = tn->n[k];
-        g->plane.d = tn->d;
-        src.user = &g->plane;
-        src.x0 = src.y0 = 0;
-        src.dx = 1;
-        src.posts = soilPlanePosts;
-    } else {
-        snprintf( err, errSize, "ground: soil cells need a 'heightfield' or a 'plane' that is not vertical; "
-                                "steps and half-rounds are 'profile' terrain, for the pads" );
-        return 1;
-    }
-    if ( soilContactInit( sc, &src, cs, 256 ) ) {
-        snprintf( err, errSize, "ground: could not set up %g m soil cells", cs );
+    if ( soilContactInit( sc, src, cs, maxTiles ) ) {
+        snprintf( err, errSize, "ground: could not set up %g m soil cells in %d tiles", cs, maxTiles );
         return 1;
     }
     for ( int k = 0 ; k < mdl->ground.nsoil ; k++ ) sc->soilOf[ mdl->ground.soil[k].mat ] = (unsigned char)( 1 + k );
     return 0;
+}
+
+// The model's own terrain, a 'heightfield' or a 'plane', as a source. Returns 0
+// on success.
+static int soilGroundSource( SoilGround *g, const Model *mdl, TerrainSource *src, char *err, int errSize ) {
+    const ModelTerrain *tn = &mdl->ground.terrain;
+    memset( g, 0, sizeof *g );
+    if ( tn->kind == TERRAIN_HEIGHTFIELD ) return terrainSourceOpen( tn, &g->file, src, err, errSize );
+    if ( tn->kind == TERRAIN_PLANE && tn->n[2] > 0.1 ) {
+        for ( int k = 0 ; k < 3 ; k++ ) g->plane.n[k] = tn->n[k];
+        g->plane.d = tn->d;
+        src->user = &g->plane;
+        src->x0 = src->y0 = 0;
+        src->dx = 1;
+        src->posts = soilPlanePosts;
+        return 0;
+    }
+    snprintf( err, errSize, "ground: soil cells need a 'heightfield' or a 'plane' that is not vertical; "
+                            "steps and half-rounds are 'profile' terrain, for the pads" );
+    return 1;
+}
+
+// Starts soil contact on the model's own terrain. Returns 0 on success.
+#define SOIL_TILES 256       // the pool: 1.6 m tiles of 5 cm cells, so some 650 m^2
+static int soilContactOpen( SoilContact *sc, SoilGround *g, const Model *mdl, double cs, char *err, int errSize ) {
+    TerrainSource src;
+    if ( soilContactCheckModel( mdl, cs, err, errSize ) || soilGroundSource( g, mdl, &src, err, errSize ) ) return 1;
+    if ( !soilContactOpenOn( sc, &src, mdl, cs, SOIL_TILES, err, errSize ) ) return 0;
+    hfFileFree( &g->file );
+    return 1;
 }
 
 static void soilContactClose( SoilContact *sc, SoilGround *g ) {

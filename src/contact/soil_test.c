@@ -4,12 +4,12 @@
 //
 // Stage 1: the heightfield surface, its tiles and its file. Stage 2: the soil
 // column, and chords of track pressed into cells. Stage 3: soil that yields, a
-// rigid track pushed through it, and ruts that outlive their tiles. Links no generated code and
-// moves no vehicle. build.bat runs it once, before the models; what needs a
+// rigid track pushed through it, and ruts that outlive their tiles. Stage 5: soil
+// that is looked at, saved and edited. Links no generated code and moves no vehicle. build.bat runs it once, before the models; what needs a
 // vehicle is in main.c beside this and in src/sim.
 
 #include <windows.h>
-#include "soil_contact.h"
+#include "soil_engine.h"
 
 #define FAIL( ... ) do { printf( "soil_test: FAIL: " __VA_ARGS__ ); printf( "\n" ); return 1; } while ( 0 )
 
@@ -24,6 +24,7 @@ typedef struct {
     int    kind;             // 0 rough, 1 plane, 2 sinusoid, 3 level at 3 m
     double dx, x0, y0, z0;   // z0: altitude added to the rough one
     int    calls, refuse;
+    double bump;             // on the level one: how much x >= 2 has been raised
 } Synth;
 
 static double synthSin( double x, double y ) {
@@ -45,7 +46,7 @@ static int synthPosts( void *user, int i0, int j0, int ni, int nj, float *h, uns
         double x = s->x0 + a * s->dx, y = s->y0 + b * s->dx;
         double z = s->kind == 0 ? s->z0 + ( synthHash( a, b ) % 4096 ) / 4096.0 * s->dx
                  : s->kind == 1 ? 3.0 + 0.25 * x - 0.125 * y
-                 : s->kind == 2 ? synthSin( x, y ) : 3.0;
+                 : s->kind == 2 ? synthSin( x, y ) : 3.0 + ( x >= 2 ? s->bump : 0 );
         h[ i + ni * j ]   = (float)z;
         mat[ i + ni * j ] = (unsigned char)( synthHash( b, a ) % 7 );
     }
@@ -1102,6 +1103,203 @@ static int checkReturn( void ) {
 }
 
 // ---------------------------------------------------------------------------
+// Looking, saving, editing (soil_engine.h)
+// ---------------------------------------------------------------------------
+
+#define WALK_N    400
+#define WALK_SAVE 230
+#define WALK_TI   8          // the walk's tiles are 0 .. WALK_TI-1, in one row
+
+// Step n of a shoe pressed in and dragged along over a patchwork of loam, clay and
+// rigid ground, out over six tiles and back through its own ruts, with room for
+// three of them. It rides on its positions, so it leans on what the last step left.
+static int walkStep( SoilContact *sc, int n, int keep, SoilStats *S ) {
+    const double y[3] = { 0, 1, 0 }, u[3] = { 0, 0, 0 };
+    const double x = 0.3 + 0.045 * ( n < WALK_N / 2 ? n : WALK_N - n ), e = 0.61 + 0.02 * sin( 0.21 * n ), z = 0.006 + 0.005 * sin( 0.37 * n );
+    const double p[2][3] = { { x, e, 3 - z }, { x + 0.8, e + 0.05, 3 - 0.7 * z } };
+    SoilColumn c = testColumn( 1e-3 );
+    c.cn = 0;                                    // it moves in jumps
+    pushLoad( sc, p, 2, y, &c, 0.18, u );
+    sc->chord[0].rides = 1;
+    for ( int k = 1 ; k < 3 ; k++ ) {
+        sc->par[0][k] = testSoil( k, 1e-3 );
+        sc->par[0][k].cn = 0;
+        sc->par[0][k].keep = keep;
+        sc->soilOf[k] = (unsigned char)k;
+    }
+    return soilContactSolve( sc, S );
+}
+
+static size_t walkSave( const SoilContact *sc, unsigned char **buf ) {
+    SoilOut o = { NULL, 0, 0 };
+    soilSave( sc, &o );
+    *buf = (unsigned char *)malloc( o.n );
+    o.p = *buf;
+    o.cap = o.n;
+    o.n = 0;
+    if ( *buf ) soilSave( sc, &o );
+    return o.n;
+}
+
+// The ground as an engine has it: only what it was told had changed.
+typedef struct { float rut[ WALK_TI ][ HF_TILE * HF_TILE ]; int told, never; } Mirror;
+
+static int mirrorUpdate( SoilContact *sc, Mirror *m ) {
+    static HfTile scratch;
+    static SoilView v;
+    int t[2][2], n;
+    while ( ( n = soilTakeChanged( sc, t, 2 ) ) > 0 ) for ( int i = 0 ; i < n ; i++ ) {
+        if ( t[i][0] < 0 || t[i][0] >= WALK_TI || t[i][1] != 0 || soilViewTile( sc, t[i][0], 0, &scratch, &v ) ) return 1;
+        memcpy( m->rut[ t[i][0] ], v.rut, sizeof v.rut );
+        m->told++;
+    }
+    return 0;
+}
+
+// True to what putting a tile away rounds, which is not worth a redraw.
+static int mirrorIsTrue( SoilContact *sc, const Mirror *m ) {
+    static HfTile scratch;
+    static SoilView v;
+    for ( int t = 0 ; t < WALK_TI ; t++ ) {
+        if ( soilViewTile( sc, t, 0, &scratch, &v ) ) return 0;
+        for ( int q = 0 ; q < HF_TILE * HF_TILE ; q++ ) if ( fabs( v.rut[q] - m->rut[t][q] ) > 0.51 * SOIL_ZM ) return 0;
+    }
+    return 1;
+}
+
+// A walk saved in the middle and taken up again, by the same ground or by another,
+// ends as the one that was never interrupted: its whole save is the same bytes. So
+// does one that is watched. And whoever draws only the tiles listed as changed has
+// the ground right all along, over a restore too.
+static int checkSave( void ) {
+    static SoilContact plain, seen, other;
+    static Mirror ma, mb;
+    Synth sy = { 3, 0.5, 0, 0 };
+    const TerrainSource src = synthSource( &sy );
+    size_t nMid = 0;
+    int nDrawn = 0;
+    for ( int keep = 0 ; keep < 2 ; keep++ ) {
+        unsigned char *mid, *soon, *end, *b;
+        size_t nSoon = 0;
+        SoilStats S;
+        memset( &ma, 0, sizeof ma );
+        memset( &mb, 0, sizeof mb );
+        if ( soilContactInit( &plain, &src, 0.05, 3 ) || soilContactInit( &seen, &src, 0.05, 3 ) || soilContactInit( &other, &src, 0.05, 3 ) )
+            FAIL( "no soil grid" );
+        for ( int n = 0 ; n < WALK_N ; n++ ) {
+            if ( walkStep( &plain, n, keep, &S ) || S.nVoid ) FAIL( "the walk lost its ground" );
+            if ( n == WALK_SAVE + 2 ) nSoon = walkSave( &plain, &soon );     // before what was loaded then is forgotten
+        }
+        if ( plain.grid.nEvict < 6 || plain.nsaved < 5 ) FAIL( "the walk put %d tiles away: not a test", plain.nsaved );
+        const size_t nEnd = walkSave( &plain, &end );
+
+        for ( int n = 0 ; n < WALK_SAVE ; n++ ) if ( walkStep( &seen, n, keep, &S ) || mirrorUpdate( &seen, &ma ) ) FAIL( "watching the walk failed" );
+        nMid = walkSave( &seen, &mid );
+        for ( int again = 0 ; again < 4 ; again++ ) {
+            // On from there; back, by the same ground; by another, already walked on;
+            // and with the terrain away while it is restored.
+            SoilContact *sc = again < 2 ? &seen : &other;
+            Mirror *m = again < 2 ? &ma : &mb;
+            if ( again == 2 ) for ( int n = 0 ; n < 60 ; n++ ) if ( walkStep( sc, 60 + n, keep, &S ) || ( n < 50 && mirrorUpdate( sc, m ) ) ) FAIL( "the other walk failed" );
+            sy.refuse = again == 3;
+            if ( again ) {
+                SoilIn in = { mid, 0, nMid }, in2 = in;
+                if ( soilRestore( sc, &in, 0 ) || in.n != nMid || soilRestore( sc, &in2, 1 ) || in2.n != nMid ) FAIL( "a save was refused" );
+            }
+            sy.refuse = 0;
+            if ( mirrorUpdate( sc, m ) || !mirrorIsTrue( sc, m ) ) FAIL( "what is drawn is not the ground, restored for the %d. time", again );
+            for ( int n = WALK_SAVE ; n < WALK_N ; n++ ) {
+                if ( walkStep( sc, n, keep, &S ) || ( n % 7 == 0 && mirrorUpdate( sc, m ) ) ) FAIL( "the walk failed" );
+                if ( n != WALK_SAVE + 2 ) continue;
+                if ( walkSave( sc, &b ) != nSoon || memcmp( b, soon, nSoon ) ) FAIL( "a walk taken up again (%d) is elsewhere three steps on", again );
+                free( b );
+            }
+            if ( walkSave( sc, &b ) != nEnd || memcmp( b, end, nEnd ) ) FAIL( "a walk taken up again (%d) ended up elsewhere", again );
+            free( b );
+            if ( mirrorUpdate( sc, m ) || !mirrorIsTrue( sc, m ) ) FAIL( "what is drawn is not the ground at the end of walk %d", again );
+        }
+        nDrawn = ma.told;
+        // Cut short anywhere it is refused, and refusing it touches nothing.
+        for ( size_t cut = 0 ; cut < nMid ; cut += 1 + cut / 40 ) {
+            SoilIn in = { mid, 0, cut };
+            if ( !soilRestore( &seen, &in, 0 ) ) FAIL( "a save cut to %zu of %zu bytes was accepted", cut, nMid );
+        }
+        if ( walkSave( &seen, &b ) != nEnd || memcmp( b, end, nEnd ) ) FAIL( "a refused save left its mark" );
+        free( b );
+        soilContactFree( &plain );
+        soilContactFree( &other );
+        soilContactFree( &seen );
+        if ( soilContactInit( &other, &src, 0.05, 4 ) ) FAIL( "no soil grid" );
+        SoilIn in = { mid, 0, nMid };
+        if ( !soilRestore( &other, &in, 0 ) ) FAIL( "a save of 3 tiles was accepted by a pool of 4" );
+        soilContactFree( &other );
+        free( mid );
+        free( soon );
+        free( end );
+    }
+    printf( "soil_test: a walk saved (%.0f KB) and taken up again ends on the same bits, watched or not; %d tiles drawn keep it true\n",
+            nMid / 1024.0, nDrawn );
+    return 0;
+}
+
+// Terrain raised under a track and beside it. The ruts ride up with it, or are gone
+// where the ground is new, put away or not; and the damper does not take the jump
+// for a speed.
+static int checkEdits( void ) {
+    static SoilContact sc;
+    static HfTile scratch;
+    static SoilView v0, v1;
+    const double y[3] = { 0, 1, 0 }, u[3] = { 0, 0, 0 };
+    for ( int fresh = 0 ; fresh < 2 ; fresh++ ) for ( int away = 0 ; away < 2 ; away++ ) {
+        Synth sy = { 3, 0.5, 0, 0 };
+        const TerrainSource src = synthSource( &sy );
+        SoilColumn c = testSoil( 1, 1e-4 );
+        SoilStats S;
+        double low = 1e30, high = 0;
+        if ( soilContactInit( &sc, &src, 0.05, 6 ) ) FAIL( "no soil grid" );
+        // A rut from 1.7 to 2.9 m, all in the second tile, and off it again.
+        const double p[2][3] = { { 1.7, 0.61, 2.98 }, { 2.9, 0.61, 2.98 } };
+        const double off[2][3] = { { 41.7, 0.61, 2.98 }, { 42.9, 0.61, 2.98 } };
+        pushLoad( &sc, p, 2, y, &c, 0.18, u );
+        if ( soilContactSolve( &sc, &S ) || S.F[2] < 1e4 || soilViewTile( &sc, 1, 0, &scratch, &v0 ) ) FAIL( "no rut" );
+        for ( int k = 0 ; away && k < 8 ; k++ ) { tileGridBeginStep( &sc.grid ); int slot; soilTileGet( &sc, 30 + k, 0, &slot ); }
+        if ( ( tileFind( &sc.grid, 1, 0 ) < 0 ) != away ) FAIL( "the tile is not where it should be" );
+        int beside;                              // whose surface bends for a post past its end
+        if ( !away ) soilTileGet( &sc, 0, 0, &beside );
+        int t[4][2];
+        soilTakeChanged( &sc, t, 4 );
+        sy.bump = 0.004;
+        soilTerrainEdited( &sc, 2, -100, 100, 100, fresh );
+        if ( soilTakeChanged( &sc, t, 4 ) != fresh || soilViewTile( &sc, 1, 0, &scratch, &v1 ) ) FAIL( "an edit was not passed on" );
+        for ( int q = 0 ; q < HF_TILE * HF_TILE ; q++ ) {
+            const double x = 1.6 + ( q % HF_TILE + 0.5 ) * 0.05, want = fresh && x >= 2 ? 0 : v0.rut[q];
+            if ( fabs( v1.rut[q] - want ) > 1.1e-5 ) FAIL( "an edit left a rut of %.4g m at x %.3f, not %.4g", v1.rut[q], x, want );
+            if ( x > 2.5 && fabs( v1.z0 + v1.h[q] - 3.004 ) > 1e-6 ) FAIL( "the raised ground is at %.6g m", v1.z0 + v1.h[q] );
+        }
+        if ( away ) { soilContactFree( &sc ); continue; }
+        scratch.ti = scratch.tj = 0;
+        const HfTile *t0 = &sc.grid.tile[ beside ];
+        if ( hfFillTile( &sc.grid, &scratch ) || fabsf( scratch.cell[ HF_TILE - 1 ].gx ) < 1e-6f ) FAIL( "the tile beside does not bend: not a test" );
+        if ( t0->zBase != scratch.zBase || memcmp( t0->cell, scratch.cell, sizeof scratch.cell ) ) FAIL( "an edit left the tile beside it as it was" );
+        // The track has not moved. On rigid ground it now meets a spring 24 mm in, no more.
+        SoilColumn hard = testColumn( 1e-4 );
+        pushLoad( &sc, off, 2, y, &hard, 0.18, u );
+        sy.bump = 0;
+        soilTerrainEdited( &sc, 40, -100, 50, 100, 0 );
+        for ( int n = 0 ; n < 2 ; n++ ) {
+            pushLoad( &sc, off, 2, y, &hard, 0.18, u );
+            if ( n ) { sy.bump = 0.004; soilTerrainEdited( &sc, 40, -100, 50, 100, 0 ); }
+            if ( soilContactSolve( &sc, &S ) ) FAIL( "out of memory" );
+            for ( int h = 0 ; h < sc.nhit ; h++ ) { low = fmin( low, sc.hit[h].p / hard.ku ); high = fmax( high, sc.hit[h].p / hard.ku ); }
+            if ( fabs( low - 0.020 ) > 1e-6 || fabs( high - ( n ? 0.024 : 0.020 ) ) > 1e-6 ) FAIL( "raised ground pushes back as if %.4g m deep", high );
+        }
+        soilContactFree( &sc );
+    }
+    printf( "soil_test: edited terrain carries its ruts, or has none where it is new, and is not taken for a moving track\n" );
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
 // Files
 // ---------------------------------------------------------------------------
 
@@ -1280,6 +1478,8 @@ int main( int argc, char **argv ) {
     if ( checkPushed() )      return 1;
     if ( checkPulled() )      return 1;
     if ( checkReturn() )      return 1;
+    if ( checkSave() )        return 1;
+    if ( checkEdits() )       return 1;
     if ( checkFiles() )       return 1;
     if ( argc > 1 && checkCourse( argv[1] ) ) return 1;
     printf( "soil_test: PASS\n" );

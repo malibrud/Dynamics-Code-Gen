@@ -6,6 +6,7 @@
 //                          [--cells <m>] [--steer <N.m>] [--slope <deg>] [--brake]
 //                          [--passes <n>] [--match-ruts <file>]
 //                          [--slip <percent>] [--vt <m/s>] [--match-pull <file>] [--keep-shear]
+//                          [--save-path <file>]
 //
 // With no options it is a GATE (build.bat runs it), of up to four runs. The
 // first is 3 s of settling on the model's own ground, then the settled ground
@@ -179,6 +180,7 @@ typedef struct {
     int    tow;              // hold the sprockets at vt and the hull at ( 1 - slip ) vt (drawbar.h)
     double slip, vt;
     const char *matchPull;
+    const char *savePath;    // the hull's origin after every 100th step, exactly: for src/engine/engine_test.cpp
 } BeltRun;
 
 typedef struct {
@@ -329,20 +331,17 @@ static int runBelt( const BeltRun *run, BeltResult *out ) {
             "dt %.3e s (ground %.2e, wheels %.2e)%s\n", path, mdl.nbelt, mdl.nv, mdl.nvTree,
             mdl.nv - mdl.nvTree, bp.nsta, mTotal, dt, dtG, dtW, run->dt > 0 ? " [override]" : "" );
 
-    // Drive torque on every sprocket, and the parking brake: main.c's, a stiff
-    // critically damped spring on the joint, two contact periods long.
+    // Drive torque on every sprocket, and the parking brake.
     double drive[ BELT_MAX_BELTS ], lock[ BELT_MAX_BELTS ], brakeK[ BELT_MAX_BELTS ], brakeC[ BELT_MAX_BELTS ];
     int sprQi[ BELT_MAX_BELTS ];
     for ( int b = 0, s0 = 0 ; b < mdl.nbelt ; s0 += mdl.belt[ b++ ].d.nsta ) {
         const ModelBelt *mb = &mdl.belt[ b ];
-        const ModelBody *sb = &mdl.body[ mb->sprBody ];
-        const double I = sb->inertia[1] + sb->mass * ( sb->cg[0]*sb->cg[0] + sb->cg[2]*sb->cg[2] ), wn = M_PI / ( N * dt );
         drive[ b ] = run->drive + ( pos[ 3*s0 + 1 ] < q[ mb->d.rootQi + 5 ] ? run->steer : -run->steer );
         tau[ mb->d.sprVi ] = drive[ b ];
         sprQi[ b ] = mdl.qidx[ mb->sprBody ];
         lock[ b ] = q[ sprQi[ b ] ];
-        brakeK[ b ] = run->brake ? I * wn * wn : 0;
-        brakeC[ b ] = 2.0 * sqrt( brakeK[ b ] * I );
+        brakeK[ b ] = brakeC[ b ] = 0;
+        if ( run->brake ) beltParkingBrake( &mdl, b, dt, &brakeK[ b ], &brakeC[ b ] );
     }
     const double tEnd = run->tow ? drawbarTime( run->vt, run->slip ) : run->tEnd;
     Drawbar bar;
@@ -380,6 +379,8 @@ static int runBelt( const BeltRun *run, BeltResult *out ) {
     }
     const double eTree0 = simEnergy( &mdl, q, qd ), eBelt0 = beltEnergyEstimate( &mdl, pos, vel ) + fwd_dyn_belt_bend( q ), eSpring0 = st.uSpring;
     int fzN = 0, bad = 0;
+    FILE *track = run->savePath ? fopen( run->savePath, "w" ) : NULL;
+    if ( run->savePath && !track ) { printf( "belt_sim: cannot write %s\n", run->savePath ); return 1; }
     LARGE_INTEGER fq, t0, t1;
     QueryPerformanceFrequency( &fq );
     QueryPerformanceCounter( &t0 );
@@ -436,6 +437,7 @@ static int runBelt( const BeltRun *run, BeltResult *out ) {
         double t = s * dt;
         for ( int k = 0 ; k < mdl.nv ; k++ ) if ( !( qd[k] == qd[k] ) ) bad = 1;
         if ( bad ) { printf( "belt_sim: NaN at t = %.4f s\n", t ); break; }
+        if ( track && s % 100 == 0 ) fprintf( track, "%d %a %a %a\n", s, q[ hullQi + 4 ], q[ hullQi + 5 ], q[ hullQi + 6 ] );
         if ( st.gWorst > gWorst ) gWorst = st.gWorst;
         if ( st.dWorst > dWorst ) dWorst = st.dWorst;
         if ( q[ hullQi + 6 ] > zMax ) zMax = q[ hullQi + 6 ];
@@ -476,6 +478,7 @@ static int runBelt( const BeltRun *run, BeltResult *out ) {
         }
     }
     QueryPerformanceCounter( &t1 );
+    if ( track ) fclose( track );
     double us = 1e6 * (double)( t1.QuadPart - t0.QuadPart ) / fq.QuadPart / nsteps;
     printf( "belt_sim: %.1f us/step, %.2fx real time (dt %.3e s)\n", us, dt * 1e6 / us, dt );
     printf( "belt_sim: hull rose %.4f m at most, went %.3f m forward at most; deepest pad %.1f mm, deepest wheel %.1f mm\n",
@@ -621,7 +624,8 @@ int main( int argc, char **argv ) {
                          "                [--reach <m>] [--print <s>] [--audit] [--contacts] [--hsub <m>]\n"
                          "                [--cells <m>] [--slope <deg>] [--brake]\n"
                          "                [--passes <n>] [--match-ruts <file>]\n"
-                         "                [--slip <percent>] [--vt <m/s>] [--match-pull <file>] [--keep-shear]\n" );
+                         "                [--slip <percent>] [--vt <m/s>] [--match-pull <file>] [--keep-shear]\n"
+                         "                [--save-path <file>]\n" );
         return 1;
     }
     const char *groundPath = 0, *matchPath = 0;
@@ -642,6 +646,7 @@ int main( int argc, char **argv ) {
         else if ( !strcmp( argv[i], "--vt" )     && i + 1 < argc ) { run.vt = atof( argv[ ++i ] ); }
         else if ( !strcmp( argv[i], "--match-pull" ) && i + 1 < argc ) { run.matchPull = argv[ ++i ]; }
         else if ( !strcmp( argv[i], "--keep-shear" ) ) { keepShear = 1; }
+        else if ( !strcmp( argv[i], "--save-path" ) && i + 1 < argc ) { run.savePath = argv[ ++i ]; }
         else if ( !strcmp( argv[i], "--brake" ) ) { run.brake = 1; gate = 0; }
         else if ( !strcmp( argv[i], "--dt" )     && i + 1 < argc ) { run.dt = atof( argv[ ++i ] ); }
         else if ( !strcmp( argv[i], "--contacts" ) ) { run.dump = 1; }
@@ -668,17 +673,8 @@ int main( int argc, char **argv ) {
             fprintf( stderr, "belt_sim: %s\n", err );
             return 1;
         }
-        // The same merge as src/sim/main.c: a course's kn and mu where it gives
-        // them, the model's own otherwise (a course without 'mu' reads < 0).
-        mdl.ground.has = 1;
-        mdl.ground.terrain = g.terrain;
-        mdl.ground.nsoil = g.nsoil;
-        memcpy( mdl.ground.soil, g.soil, sizeof g.soil );
-        if ( g.kn > 0 ) mdl.ground.kn = g.kn;
-        if ( g.mu >= 0 ) mdl.ground.mu = g.mu;
-        else if ( mdl.ground.mu <= 0 ) mdl.ground.mu = 0.8;
-        if ( mdl.ground.kn <= 0 ) {
-            fprintf( stderr, "belt_sim: %s gives no 'kn' and the model has no ground of its own\n", groundPath );
+        if ( modelUseGround( &mdl, &g, groundPath, err, sizeof err ) ) {
+            fprintf( stderr, "belt_sim: %s\n", err );
             return 1;
         }
     }

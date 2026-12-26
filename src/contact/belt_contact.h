@@ -146,6 +146,20 @@ static void beltContactSpacing( const Model *mdl, BeltContactParams *p, const do
     }
 }
 
+// A parking brake for belt b's sprocket, a critically damped spring on its joint
+// whose period is 180 steps: stiff, and slow enough to integrate. What hangs on
+// that joint is the sprocket and, since a belt does not slip on it, all of the
+// belt: 82 kg m^2 of it on m113_ale to the sprocket's 0.9. Sized for the sprocket
+// alone the brake wound up 15 mm on a 12% grade and let the vehicle rock for 6 s.
+static void beltParkingBrake( const Model *mdl, int b, double dt, double *k, double *c ) {
+    const ModelBelt *mb = &mdl->belt[ b ];
+    const ModelBody *sb = &mdl->body[ mb->sprBody ];
+    const double r = mb->d.end[ mb->d.spr ].r, wn = 2.0 * 3.14159265358979323846 / ( 180.0 * dt );
+    const double I = sb->inertia[1] + sb->mass * ( sb->cg[0]*sb->cg[0] + sb->cg[2]*sb->cg[2] ) + mb->mass * r * r;
+    *k = I * wn * wn;
+    *c = 2.0 * I * wn;
+}
+
 // Ground sample j of the chord from station s (an index into the whole station
 // list) to s + 1: its pin-line point, its material velocity and the fraction
 // lam of the way along. Returns its weight in corner-equivalents.

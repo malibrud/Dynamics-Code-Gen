@@ -1193,6 +1193,22 @@ static int modelLoadGround( const char *path, ModelGround *g, char *err, size_t 
     return 0;
 }
 
+// Puts a model on a loaded ground: its terrain and soils, and its kn and mu
+// where the file gave them. 'path' is the ground's, for the message. Returns 0
+// on success.
+static int modelUseGround( Model *m, const ModelGround *g, const char *path, char *err, size_t errSize ) {
+    m->ground.has     = 1;
+    m->ground.terrain = g->terrain;
+    m->ground.nsoil   = g->nsoil;
+    memcpy( m->ground.soil, g->soil, sizeof g->soil );
+    if ( g->kn > 0 ) m->ground.kn = g->kn;
+    if ( g->mu >= 0 ) m->ground.mu = g->mu;
+    else if ( m->ground.mu <= 0 ) m->ground.mu = 0.8;
+    if ( m->ground.kn > 0 ) return 0;
+    snprintf( err, errSize, "%s gives no 'kn' and the model has no ground of its own to keep it from", path );
+    return 1;
+}
+
 // Loads a mechanism file. Returns 0 on success; on failure returns nonzero
 // and writes a message (with file/line context) into err.
 // Turns a 'track ... ale' block into an ALE belt (belt_desc.h). Everything

@@ -325,6 +325,32 @@ if /i "%1"=="m113_ale" (
         popd
         exit /b 1
     )
+    rem The interface for a game engine (src\engine): the same vehicle through it, held
+    rem to the path belt_sim leaves; its time per step; and save and restore.
+    cl /nologo /O2 /c /std:c17 /Fo"%BUILD%\\" "%SRC%\engine\track_engine.c"
+    if errorlevel 1 (
+        echo Engine interface build failed for %1.
+        popd
+        exit /b 1
+    )
+    cl /nologo /O2 /EHsc /std:c++20 /Feengine_test_%1.exe /Fo"%BUILD%\\" "%SRC%\engine\engine_test.cpp" "%BUILD%\track_engine.obj" "%BUILD%\dynamics_%1.obj" /link /STACK:16777216
+    if errorlevel 1 (
+        echo Engine test build failed for %1.
+        popd
+        exit /b 1
+    )
+    "%BUILD%\belt_sim_%1.exe" "%ROOT%models\%1.mech" --ground "%ROOT%models\courses\loam.ground" --drive 1500 --steer 3000 --time 3 --save-path "%BUILD%\path_%1.txt"
+    if errorlevel 1 (
+        echo BELT PATH FOR THE ENGINE TEST FAILED for %1.
+        popd
+        exit /b 1
+    )
+    "%BUILD%\engine_test_%1.exe" "%ROOT%models\%1.mech" "%ROOT%models\courses" "%BUILD%\path_%1.txt"
+    if errorlevel 1 (
+        echo ENGINE INTERFACE CHECK FAILED for %1.
+        popd
+        exit /b 1
+    )
 )
 popd
 exit /b 0
