@@ -1372,7 +1372,7 @@ static int runTrackSim( const Model *mdl, const char *path, const TrackRun *run 
             fclose( f );
         }
     }
-    if ( run->tow && drawbarReport( &bar, "sim", -mTotal * mdl->gravity[2], gPullPath, 0 ) ) {
+    if ( run->tow && drawbarReport( &bar, "sim", -mTotal * mdl->gravity[2], gPullPath, 0, 0 ) ) {
         printf( "sim: FAIL: drawbar pull\n" );
         return 1;
     }

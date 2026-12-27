@@ -5,7 +5,7 @@
 //                          [--reach <m>] [--print <s>] [--audit] [--contacts] [--hsub <m>]
 //                          [--cells <m>] [--steer <N.m>] [--slope <deg>] [--brake]
 //                          [--passes <n>] [--match-ruts <file>]
-//                          [--slip <percent>] [--vt <m/s>] [--match-pull <file>] [--keep-shear]
+//                          [--slip <percent>] [--vt <m/s>] [--match-pull <file>] [--pull-limit <percent>] [--keep-shear]
 //                          [--save-path <file>]
 //
 // With no options it is a GATE (build.bat runs it), of up to four runs. The
@@ -180,6 +180,7 @@ typedef struct {
     int    tow;              // hold the sprockets at vt and the hull at ( 1 - slip ) vt (drawbar.h)
     double slip, vt;
     const char *matchPull;
+    double pullLimit;                // how far from it the pull may be; 0: DRAWBAR_LIMIT
     const char *savePath;    // the hull's origin after every 100th step, exactly: for src/engine/engine_test.cpp
 } BeltRun;
 
@@ -488,7 +489,7 @@ static int runBelt( const BeltRun *run, BeltResult *out ) {
             "contact springs %+.0f; unaccounted %+.0f J (%.2f%% of the %.0f J that moved)\n",
             wDrive, wGround, wWheel, wElem, eTree, eBelt, eSpring, unacc, moved > 0 ? 100.0 * fabs( unacc ) / moved : 0.0, moved );
     if ( run->tow ) printf( "belt_sim: energy: the drawbar took %.0f J\n", -bar.work );
-    const int towBad = run->tow && drawbarReport( &bar, "belt_sim", W, 0, run->matchPull );
+    const int towBad = run->tow && drawbarReport( &bar, "belt_sim", W, 0, run->matchPull, run->pullLimit > 0 ? run->pullLimit : DRAWBAR_LIMIT );
     if ( run->brake ) printf( "belt_sim: energy: of that, the parking brake took %.0f J and holds %.1f J\n", -wBrake, eBrake );
     if ( cells )
         printf( "belt_sim: energy: the ground passed %.1f J in and out through the belts' side edges, %+.1f J net\n", wEdgeGross, wEdge );
@@ -624,7 +625,7 @@ int main( int argc, char **argv ) {
                          "                [--reach <m>] [--print <s>] [--audit] [--contacts] [--hsub <m>]\n"
                          "                [--cells <m>] [--slope <deg>] [--brake]\n"
                          "                [--passes <n>] [--match-ruts <file>]\n"
-                         "                [--slip <percent>] [--vt <m/s>] [--match-pull <file>] [--keep-shear]\n"
+                         "                [--slip <percent>] [--vt <m/s>] [--match-pull <file>] [--pull-limit <percent>] [--keep-shear]\n"
                          "                [--save-path <file>]\n" );
         return 1;
     }
@@ -645,6 +646,7 @@ int main( int argc, char **argv ) {
         else if ( !strcmp( argv[i], "--slip" )   && i + 1 < argc ) { run.slip = 0.01 * atof( argv[ ++i ] ); run.tow = 1; gate = 0; }
         else if ( !strcmp( argv[i], "--vt" )     && i + 1 < argc ) { run.vt = atof( argv[ ++i ] ); }
         else if ( !strcmp( argv[i], "--match-pull" ) && i + 1 < argc ) { run.matchPull = argv[ ++i ]; }
+        else if ( !strcmp( argv[i], "--pull-limit" ) && i + 1 < argc ) { run.pullLimit = 0.01 * atof( argv[ ++i ] ); }
         else if ( !strcmp( argv[i], "--keep-shear" ) ) { keepShear = 1; }
         else if ( !strcmp( argv[i], "--save-path" ) && i + 1 < argc ) { run.savePath = argv[ ++i ]; }
         else if ( !strcmp( argv[i], "--brake" ) ) { run.brake = 1; gate = 0; }

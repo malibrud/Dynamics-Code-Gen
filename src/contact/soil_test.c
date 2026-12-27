@@ -286,7 +286,7 @@ static SoilColumn testColumn( double dt ) {
 // table 1, moisture 0, 15, 38 % and the first "Snow (US)"), under a track 0.36 m
 // wide, coming back up at 4e7 Pa/m.
 static const struct { const char *name; double n, kc, kphi, coh, phi, K; } SOIL[] = {
-    { "dry sand", 1.1, 0.99, 1528.43, 1.04, 28, 0.010 }, { "sandy loam", 0.7, 5.27, 1515.04, 1.72, 29, 0.025 },
+    { "dry sand", 1.1, 0.99, 1528.43, 1.04, 28, 0.025 }, { "sandy loam", 0.7, 5.27, 1515.04, 1.72, 29, 0.025 },
     { "clayey soil", 0.5, 13.19, 692.15, 4.14, 13, 0.010 }, { "snow", 1.6, 4.37, 196.72, 1.03, 19.7, 0.040 },
 };
 #define NSOIL 4

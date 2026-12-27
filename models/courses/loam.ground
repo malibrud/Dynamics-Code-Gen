@@ -2,8 +2,9 @@
 # n, kc and kphi as tabulated in NASA/TM-20250006958, table 1 ("Sandy Loam", 15%
 # moisture), in the units printed there: kN and m. ku is not from any table: a
 # constant unloading stiffness is docs/soil-contact-plan.md's simplification.
-# c, phi: from the same row. K is NOT from that table, which has none, nor checked
-# against any: see docs/soil-contact-plan.md, "Soil parameters".
+# c, phi: from the same row. K: tabulated with this row elsewhere, and 28 to 29 mm
+# measured under rubber track on another sandy loam: docs/soil-contact-plan.md,
+# "Soil parameters".
 #
 #     sim_m113.exe          m113.mech     --ground loam.ground --drive 1500 --time 6 --save-ruts r.txt
 #     belt_sim_m113_ale.exe m113_ale.mech --ground loam.ground --drive 1500 --time 6 --passes 2 --match-ruts r.txt

@@ -1973,10 +1973,10 @@ print the pressure under the track with `--contacts`.
 
 | 1500 N.m, 8 s | loam | clay | sand |
 | --- | ---: | ---: | ---: |
-| shoe band's rut, mm | 43.5 | 51.7 | 126.3 |
-| belt's rut, mm | 43.4 | 50.0 | 120.7 |
+| shoe band's rut, mm | 43.5 | 51.7 | 128.1 |
+| belt's rut, mm | 43.4 | 50.0 | 120.9 |
 | second pass's compaction work, of the first's | 22% | 34% | 31% |
-| third pass's | 10% | 18% | 17% |
+| third pass's | 10% | 18% | 16% |
 
 `m113_ale` takes 147 to 155 us a step on soil, 1.2 to 1.25x real time.
 
@@ -2020,24 +2020,26 @@ belt_sim_m113_ale.exe m113_ale.mech --ground loam.ground --slip 20 --match-pull 
 
 | pull at 20% slip, kN | loam | clay | sand |
 | --- | ---: | ---: | ---: |
-| shoe band | 35.7 | 20.0 | 39.9 |
-| belt | 40.3 (+13%) | 22.4 (+12%) | 43.7 (+9%) |
-| shoe band, shear kept between wheels (`--keep-shear`) | 54.2 | 23.8 | 46.6 |
-| belt, likewise | 54.2 | 24.7 | 48.7 |
+| shoe band | 35.7 | 20.0 | 30.9 |
+| belt | 40.3 (+13%) | 22.4 (+12%) | 36.4 (+18%) |
+| shoe band, shear kept between wheels (`--keep-shear`) | 54.2 | 23.8 | 45.8 |
+| belt, likewise | 54.2 | 24.7 | 48.3 |
 
 **What is checked.** One column follows the curve to 2e-8. A rigid track pushed over
 each soil pulls within 0.4% of the textbook integral at 5, 20 and 40% slip. The two
 vehicles pull within 3.1% of the same integral, fed the pressure and the speed of
 the track under them, from 20% slip up.
 
-**The belt pulls more than the shoe band**, by more than the 10% planned on loam and
-clay. Flat shoes leave a washboard, so their ground starts over seven times a pass
-where the belt's does five times. The build prints the miss and fails past 15%.
+**The belt pulls more than the shoe band**, by more than the 10% planned.
+Flat shoes leave a washboard, so their ground starts over seven times a pass where
+the belt's does five times. The build prints the miss and fails past 15%, on sand
+past 20.
 
-**`K` is not sourced.** No document found gives it for these soils, and loam's pull
-moves by a third over the range that was found (5 to 25 mm). The pulls above show
-that the model follows its formulas, not what an M113 pulls.
-`docs/soil-contact-plan.md` has the details.
+**Where `K` comes from.** Loam's 25 mm is published for this very soil, and 28 to 29
+was measured under rubber track on another sandy loam. Clay's 10 and
+sand's 25 are published, not traced to a test. The pulls show that the model follows
+its formulas; none is checked against an M113.
+`docs/soil-contact-plan.md`, "Soil parameters", has the sources.
 
 ### In a game engine
 
