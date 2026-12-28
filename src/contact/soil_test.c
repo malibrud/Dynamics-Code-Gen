@@ -301,6 +301,7 @@ static SoilColumn testSoil( int k, double dt ) {
     c.mu  = tan( SOIL[k].phi * M_PI / 180 );
     c.coh = 1e3 * SOIL[k].coh;
     c.K   = SOIL[k].K;
+    c.hold = SOIL_HOLD;
     return c;
 }
 
@@ -458,13 +459,14 @@ static int checkColumn( void ) {
 // for the split of the slip into elastic and not. Then it is held (nothing may
 // change), sheared back the other way (down a line of slope kt, then resisting
 // in full at the strength it had worked up), and let go of, after which it has to
-// start over. And however coarse the steps, never above the curve's asymptote.
+// start over: pressed by a little more than 'hold' it keeps what it has, by a
+// little less it does not. And however coarse the steps, never above the curve's asymptote.
 static int checkJanosi( void ) {
     double curve = 0, back = 0, worked = 0;
     for ( int k = 0 ; k < NSOIL ; k++ ) for ( int way = 0 ; way < 3 ; way++ ) {
         SoilColumn c = testSoil( k, 1e-4 );
         c.cn = 0;
-        const double z = 0.03, p = slowYield( k, z ), full = 1e3 * SOIL[k].coh + p * tan( SOIL[k].phi * M_PI / 180 ), K = SOIL[k].K;
+        const double z = k == 3 ? 0.3 : 0.03, p = slowYield( k, z ), full = 1e3 * SOIL[k].coh + p * tan( SOIL[k].phi * M_PI / 180 ), K = SOIL[k].K;
         const double v[] = { 0.05, 1, 8 }, a0 = 0.7 * k + way, none[2] = { 0, 0 };
         const double s[2] = { v[ way ] * cos( a0 ), v[ way ] * sin( a0 ) };
         SoilState st = { z, 0, 0, 0 };
@@ -497,6 +499,19 @@ static int checkJanosi( void ) {
             back = fmax( back, fabs( along - ( t0 - c.kt * dx * i ) ) / t0 );
         }
         if ( fabs( st.g - g0 ) > 1e-9 ) FAIL( "%s: shear inside its limit worked it up by %.3g", SOIL[k].name, st.g - g0 );
+        SoilState held = st;
+        soilColumnStep( &c, &held, &r, r.zp + 1.01 * 10e3 / c.ku, none, &a );
+        if ( held.g < st.g ) FAIL( "%s: at 10.1 kPa it let go, at %.3g of its strength from %.3g", SOIL[k].name, held.g, st.g );
+        // (Twice: the first lets the bristle slide back, which shears it a little.)
+        for ( int i = 0 ; i < 2 ; i++ ) soilColumnStep( &c, &held, &r, r.zp + 0.99 * 10e3 / c.ku, none, &a );
+        if ( held.g > 1e-3 ) FAIL( "%s: at 9.9 kPa it still held %.3g of its strength", SOIL[k].name, held.g );
+        // Coming down fast: the damper presses with more than that, the ground does not.
+        c.cn = 3e5;
+        held.g = 0.5;
+        held.z = r.zp;
+        soilColumnStep( &c, &held, &r, r.zp + 0.99 * 10e3 / c.ku, none, &a );
+        if ( !( a.p > 12e3 ) || held.g > 1e-3 ) FAIL( "%s: on the damper's %.3g Pa it held %.3g of its strength", SOIL[k].name, a.p, held.g );
+        c.cn = 0;
         // Up out of the rut and back to where it was: from nothing again, and
         // dx of slip is worth dx/K of the whole, less the spring's share.
         soilColumnStep( &c, &st, &r, 0.5 * r.zp, none, &a );
@@ -516,6 +531,30 @@ static int checkJanosi( void ) {
     if ( worked > 1 )   FAIL( "soil let go of did not start over: %.3g times the curve's slope", worked );
     printf( "soil_test: shear: four soils follow the Janosi-Hanamoto curve to %.0e at 0.05 to 8 m/s, give back along the bristle's "
             "line to %.0e, and start over once let go of\n", curve, back );
+    return 0;
+}
+
+// Where the ground lets go under a vehicle: at 10 kPa, or at a fifth of its mean
+// pressure if that is less, so that a light one still has something to pull on.
+static int checkHold( void ) {
+    static SoilContact sc;
+    static Model m;
+    GroundContactParams gp;
+    memset( &gp, 0, sizeof gp );
+    gp.gain = gp.zeta = gp.gRamp = gp.ktFrac = gp.enableFriction = 1;
+    m.gravity[2] = -9.81;
+    m.ground.kn = 1e5;
+    m.ground.mu = 0.8;
+    m.ground.nsoil = 1;
+    m.ground.soil[0] = (ModelSoil){ 0, SOIL[1].n, 1e3 * SOIL[1].kc, 1e3 * SOIL[1].kphi, 4e7, 1e3 * SOIL[1].coh, SOIL[1].phi * M_PI / 180, SOIL[1].K };
+    const double mean[4] = { 200e3, 51e3, 49e3, 5e3 }, want[4] = { 10e3, 10e3, 9.8e3, 1e3 };
+    for ( int i = 0 ; i < 4 ; i++ ) {
+        gp.mEff = mean[i] * 0.25 * 0.154 * 0.36 / 9.81;      // on a corner's share of a shoe
+        soilContactBegin( &sc );
+        soilSetParams( &sc, &m, &gp, 0.154, 0.36 );
+        if ( fabs( sc.par[0][1].hold / want[i] - 1 ) > 1e-9 )
+            FAIL( "under a vehicle pressing with %.3g Pa the ground lets go at %.4g Pa, not %.4g", mean[i], sc.par[0][1].hold, want[i] );
+    }
     return 0;
 }
 
@@ -1005,7 +1044,8 @@ static int checkPulled( void ) {
         const double from = L + 2 * z0 / tn + 0.3, end = from + 0.5;
         double F[3] = { 0, 0, 0 }, late = 0, lo = 1e30, hi = -1e30;
         for ( double t = 0 ; t * v < end ; t += c.dt ) {
-            c.dt = t * v < from ? ( m ? 2.5e-4 : 1.25e-4 ) : 4.5e-5;    // at no slip the nose does it all: 100 steps across it
+            // At no slip the nose does it all, and of that only what is past 'hold'.
+            c.dt = !m ? 3e-5 : t * v < from ? 2.5e-4 : 4.5e-5;
             const double sx[4] = { -0.5 * L - run, -0.5 * L, 0.5 * L, 0.5 * L + run };
             double p[4][3];
             for ( int i = 0 ; i < 4 ; i++ ) {
@@ -1039,6 +1079,7 @@ static int checkPulled( void ) {
             const double slope = x < xf ? tn : x < xf + L ? 0 : -tn;
             // Along the face: vt back, less the vehicle's own motion along it.
             j += ( vt - v * ( slope != 0 ? cos( th ) : 1 ) ) / v * h;
+            if ( pr <= 10e3 ) j = J = 0;         // not held yet, or no longer
             const double sh = ( coh + pr * tph ) * ( 1 - exp( -j / SOIL[k].K ) );
             Fx += 2 * hw * h * ( sh - pr * slope );
             Fz += 2 * hw * h * ( pr + sh * slope );
@@ -1471,6 +1512,7 @@ int main( int argc, char **argv ) {
     if ( checkBekker() )      return 1;
     if ( checkColumn() )      return 1;
     if ( checkJanosi() )      return 1;
+    if ( checkHold() )        return 1;
     if ( checkChords() )      return 1;
     if ( checkCells() )       return 1;
     if ( checkEdges() )       return 1;

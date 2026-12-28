@@ -297,22 +297,17 @@ if /i "%1"=="m113_ale" (
         )
     )
     rem Drawbar pull against slip, percent; at 20 against the shoe band's, which
-    rem the belt may pull 15%% more than, and on sand 20 (src\sim\drawbar.h). At 5
-    rem on sand 5 cm cells are too coarse: docs\soil-contact-plan.md, "Soil parameters".
+    rem the belt may pull 15%% more than (src\sim\drawbar.h).
     for %%S in (loam clay sand) do (
-        set "LIMIT=15"
-        if "%%S"=="sand" set "LIMIT=20"
         for %%P in (0 5 40) do (
-            set "CELLS=0.05"
-            if "%%S %%P"=="sand 5" set "CELLS=0.035"
-            "%BUILD%\belt_sim_%1.exe" "%ROOT%models\%1.mech" --ground "%ROOT%models\courses\%%S.ground" --slip %%P --print 5 --cells !CELLS!
+            "%BUILD%\belt_sim_%1.exe" "%ROOT%models\%1.mech" --ground "%ROOT%models\courses\%%S.ground" --slip %%P --print 5
             if errorlevel 1 (
                 echo BELT DRAWBAR PULL on %%S at %%P%%%% slip FAILED for %1.
                 popd
                 exit /b 1
             )
         )
-        "%BUILD%\belt_sim_%1.exe" "%ROOT%models\%1.mech" --ground "%ROOT%models\courses\%%S.ground" --slip 20 --print 5 --match-pull "%BUILD%\pull_%%S_20.txt" --pull-limit !LIMIT!
+        "%BUILD%\belt_sim_%1.exe" "%ROOT%models\%1.mech" --ground "%ROOT%models\courses\%%S.ground" --slip 20 --print 5 --match-pull "%BUILD%\pull_%%S_20.txt"
         if errorlevel 1 (
             echo BELT DRAWBAR PULL on %%S at 20%%%% slip FAILED for %1.
             popd

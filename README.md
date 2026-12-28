@@ -1973,8 +1973,8 @@ print the pressure under the track with `--contacts`.
 
 | 1500 N.m, 8 s | loam | clay | sand |
 | --- | ---: | ---: | ---: |
-| shoe band's rut, mm | 43.5 | 51.7 | 128.1 |
-| belt's rut, mm | 43.4 | 50.0 | 120.9 |
+| shoe band's rut, mm | 43.5 | 51.7 | 127.8 |
+| belt's rut, mm | 43.4 | 50.0 | 121.0 |
 | second pass's compaction work, of the first's | 22% | 34% | 31% |
 | third pass's | 10% | 18% | 16% |
 
@@ -2008,7 +2008,10 @@ t = ( c + p tan phi ) ( 1 - exp( -J/K ) )
 ```
 
 `J` belongs to the block of soil under the track, not to the ground: it starts over
-wherever the track lets go, also between two road wheels.
+wherever the track presses with less than 10 kPa, also between two road wheels. That
+threshold has no source. It keeps the pull from hanging on whether the belt just
+touches the ground between two wheels, which at zero changed with the size of the cells.
+A vehicle that presses with less than 50 kPa in the mean gets a fifth of that instead.
 
 ```
 sim_m113.exe          m113.mech     --ground loam.ground --slip 20 --save-pull p.txt
@@ -2020,20 +2023,19 @@ belt_sim_m113_ale.exe m113_ale.mech --ground loam.ground --slip 20 --match-pull 
 
 | pull at 20% slip, kN | loam | clay | sand |
 | --- | ---: | ---: | ---: |
-| shoe band | 35.7 | 20.0 | 30.9 |
-| belt | 40.3 (+13%) | 22.4 (+12%) | 36.4 (+18%) |
+| shoe band | 35.4 | 19.8 | 30.3 |
+| belt | 38.2 (+8%) | 21.9 (+11%) | 34.4 (+14%) |
 | shoe band, shear kept between wheels (`--keep-shear`) | 54.2 | 23.8 | 45.8 |
 | belt, likewise | 54.2 | 24.7 | 48.3 |
 
 **What is checked.** One column follows the curve to 2e-8. A rigid track pushed over
 each soil pulls within 0.4% of the textbook integral at 5, 20 and 40% slip. The two
-vehicles pull within 3.1% of the same integral, fed the pressure and the speed of
+vehicles pull within 2.7% of the same integral, fed the pressure and the speed of
 the track under them, from 20% slip up.
 
-**The belt pulls more than the shoe band**, by more than the 10% planned.
+**The belt pulls more than the shoe band**, on clay and sand by more than the 10% planned.
 Flat shoes leave a washboard, so their ground starts over seven times a pass where
-the belt's does five times. The build prints the miss and fails past 15%, on sand
-past 20.
+the belt's does five times. The build prints the miss and fails past 15%.
 
 **Where `K` comes from.** Loam's 25 mm is published for this very soil, and 28 to 29
 was measured under rubber track on another sandy loam. Clay's 10 and

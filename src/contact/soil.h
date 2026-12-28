@@ -27,8 +27,14 @@
 // J that step ENDS with, so a steady slip follows the curve at any step size. J is
 // a length of path, not a displacement: sheared back the other way, soil that has given up its structure resists in full at once. (A real one
 // builds up again. Known limit, in the plan.) g goes back to zero when the
-// column is let go of, with p: it is a property of the block of soil the track
-// is dragging, and only the rut is a property of the ground.
+// column is let go of: it is a property of the block of soil the track is
+// dragging, and only the rut is a property of the ground.
+//
+// LET GO OF MEANS PRESSED BY LESS THAN 'hold', not by nothing. A belt can hover
+// within microns of its rut between two road wheels, and at p = 0 the ripple of
+// passing cells decided whether the next wheel found the soil sheared or fresh:
+// 2 kN of m113_ale's 15 on sand at 5% slip. SOIL_HOLD is a choice with no source,
+// above that ripple (0.4 kPa for 10 um) and below what the wheels put down.
 //
 // YIELD. Pressed deeper than it has ever been, soil follows Bekker's curve
 //
@@ -82,6 +88,8 @@
 #include <math.h>
 #include <string.h>
 
+#define SOIL_HOLD 10e3       // Pa; see soilSetParams for what else limits it
+
 typedef struct {
     double ku;               // normal stiffness, Pa/m
     double cn;               // normal damping, Pa.s/m
@@ -94,6 +102,7 @@ typedef struct {
     double zc;               // where the cap ku z ends (soilColumnYields)
     double d0;               // so that D is continuous there
     double coh, K;           // cohesion, Pa, and the shear displacement scale, m; K = 0: all of it at once
+    double hold;             // elastic pressure at which it lets go of what it is dragged by, Pa
     int    keep;             // a study: what is let go of stays sheared
 } SoilColumn;
 
@@ -175,7 +184,7 @@ static void soilColumnStepOn( const SoilColumn *c, SoilState *st, SoilRut *r, do
 
     // The spring first, and slide if it is over the limit.
     double j[2] = { st->jx + s[0] * c->dt, st->jy + s[1] * c->dt };
-    if ( ze <= 0 && !c->keep ) st->g = 0;        // let go of: the next pass starts over
+    if ( a->pe <= c->hold && !c->keep ) st->g = 0;     // let go of: the next pass starts over
     const double full = a->p > 0 ? c->coh + c->mu * a->p : 0;
     const double m = c->kt * sqrt( j[0]*j[0] + j[1]*j[1] );
     double lim = c->K > 0 ? full * st->g : full;

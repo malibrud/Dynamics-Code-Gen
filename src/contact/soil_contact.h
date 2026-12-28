@@ -741,9 +741,12 @@ static SoilColumn soilColumnParams( const GroundContactParams *gp, const ModelGr
 }
 
 // One track's columns: the rigid one the model's ground describes, and one for
-// each soil, whose Bekker modulus depends on the track's width.
+// each soil, whose Bekker modulus depends on the track's width. A vehicle too light
+// to press with several times SOIL_HOLD would find nothing to pull on, so for one
+// the ground lets go at a fifth of its mean pressure (m113's is some 60 kPa).
 static void soilSetParams( SoilContact *sc, const Model *mdl, const GroundContactParams *gp, double pitch, double width ) {
     SoilColumn *par = sc->par[ sc->npar ];
+    const double *G = mdl->gravity, mean = gp->mEff * sqrt( G[0]*G[0] + G[1]*G[1] + G[2]*G[2] ) * 4.0 / ( pitch * width );
     par[0] = soilColumnParams( gp, &mdl->ground, pitch, width );
     for ( int k = 0 ; k < mdl->ground.nsoil ; k++ ) {
         const ModelSoil *so = &mdl->ground.soil[k];
@@ -756,6 +759,7 @@ static void soilSetParams( SoilContact *sc, const Model *mdl, const GroundContac
             par[ 1 + k ].mu  = tan( so->phi );
             par[ 1 + k ].coh = so->c;
             par[ 1 + k ].K   = so->K;
+            par[ 1 + k ].hold = fmin( SOIL_HOLD, 0.2 * mean );
             par[ 1 + k ].keep = sc->keepShear;
         }
     }

@@ -80,10 +80,10 @@ static double drawbarForce( Drawbar *d, double t, double dt, double v ) {
 
 // What the tables' formulas make of the pressure now under the tracks, N along
 // x. Level ground, tracks along x. Each row of cells from the front: ground is
-// sheared by the track's speed over it, from where it is first pressed, and
-// starts over where the track has let go of it -- unless the cells are being run
+// sheared by the track's speed over it, from where it is first pressed by more
+// than soil.h's 'hold', and starts over where it is pressed by less -- unless the cells are being run
 // the other way ('keep'), for comparison. 'load' is the weight on it and
-// 'patches' how many separate stretches of ground a row has, on average.
+// 'patches' how many separate stretches of ground a row holds, on average.
 //
 // 'own' leaves out one of the textbook's assumptions, that the track goes over
 // the ground at one speed. Its pad face does not: it swings back as a shoe comes
@@ -114,7 +114,8 @@ static double drawbarIntegral( const SoilContact *sc, double v, double vt, int o
     }
     qsort( c, sc->nhit, sizeof *c, drawbarOrder );
     const double cs = sc->grid.cs;
-    double F = 0, W = 0, J = 0, el = 0, before = 0;
+    double F = 0, W = 0, J = 0, el = 0;
+    int before = 0;                              // the last cell held
     int rows = 0, begun = 0;
     for ( int n = 0 ; n < sc->nhit ; n++ ) {
         const SoilHit *h = &sc->hit[ c[n].hit ];
@@ -124,9 +125,12 @@ static double drawbarIntegral( const SoilContact *sc, double v, double vt, int o
         const int first = n == 0 || c[n].row != c[ n-1 ].row, gap = !first && c[n].col != c[ n-1 ].col - 1;
         if ( first ) { rows++; J = 0; }
         if ( first || gap || h->p <= 0 ) el = 0;
-        if ( first || gap ) before = 0;          // the last cell carried nothing
-        if ( p <= 0 ) { before = 0; if ( !par->keep ) J = 0; continue; }
-        if ( before <= 0 ) { begun++; if ( !par->keep ) J = 0; }
+        const int holds = p > ( par->keep ? 0 : par->hold );
+        if ( first || gap ) before = 0;
+        if ( holds && !before ) begun++;
+        if ( !par->keep && ( !holds || !before ) ) J = 0;
+        before = holds;
+        if ( p <= 0 ) continue;
         // Along the face, while the vehicle goes half a cell to here from the
         // last centre (or from the edge of the patch), and half a cell on.
         double dj = ( vt - v * k->face ) * cs / v, dw, t;
@@ -138,6 +142,7 @@ static double drawbarIntegral( const SoilContact *sc, double v, double vt, int o
             const int N = 20;
             double sum = 0;
             for ( int i = 0 ; i < N ; i++ ) {
+                if ( !holds ) J = 0;
                 const double lim = ( par->coh + par->mu * p ) * ( par->K > 0 ? 1.0 - exp( -J / par->K ) : 1.0 );
                 double tr = par->kt * ( el + dj / N ), over = fabs( tr ) - lim;
                 if ( over > 0 ) { J += k->face * over / par->kt; tr = tr > 0 ? lim : -lim; }
@@ -147,13 +152,12 @@ static double drawbarIntegral( const SoilContact *sc, double v, double vt, int o
             t = sum;
             dj = 0;
         } else {
-            J += 0.5 * dj;
+            if ( holds ) J += 0.5 * dj;
             t = ( J < 0 ? -1.0 : 1.0 ) * ( par->coh + par->mu * p ) * ( par->K > 0 ? 1.0 - exp( -fabs( J ) / par->K ) : 1.0 );
         }
         F += A * ( t - p * k->zx );
         W += A * ( p + t * k->zx );
-        J += 0.5 * dj;
-        before = p;
+        if ( holds ) J += 0.5 * dj;
     }
     if ( load ) *load = W;
     if ( patches ) *patches = rows ? begun / (double)rows : 0;
@@ -181,21 +185,20 @@ static void drawbarNote( Drawbar *d, const SoilContact *sc, const SoilStats *S, 
     }
 }
 
-// THE GATES. The textbook's one speed is 7% out for the shoes at 20 and 40% slip,
+// THE GATES. The textbook's one speed is 6% out for the shoes at 20 and 40% slip,
 // whose pads swing the most, and means nothing near none, where the swing is all
 // the slip there is. So it is held to 10%, from 20% slip up, as the check that
 // shares no velocity with the cells; and the one with each piece's own speed to
 // 5% there, and to 2% of the weight at any slip.
 //
-// The belt against the shoes: the plan asked for 10% at 20% slip, and it is not
-// met (loam +13, clay +12, sand +18%). Shoes are flat plates and leave a
+// The belt against the shoes: the plan asked for 10% at 20% slip, and it is met on
+// loam alone (loam +8, clay +11, sand +14%). Shoes are flat plates and leave a
 // washboard 2 to 3 mm high, so the next ones come down on its crests first and
 // their ground starts over some seven times a pass; the belt leaves a smooth
 // floor, and its ground starts over five times, once a wheel. With the shear kept
 // between wheels (--keep-shear) the two agree to 0, 4 and 5%. 15% is a limit
-// against getting worse, and a miss of the plan's 10% is printed. On sand the
-// build allows 20 (belt_sim --pull-limit): the two differ by 5% there even with the
-// shear kept, and finer cells make the 18% 22.
+// against getting worse, and a miss of the plan's 10% is printed. (belt_sim
+// --pull-limit is for trying another.)
 #define DRAWBAR_PLAN  0.10
 #define DRAWBAR_LIMIT 0.15
 

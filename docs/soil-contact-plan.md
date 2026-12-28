@@ -304,7 +304,7 @@ pass. Two expectations in this plan were wrong:
   to 31% of shoes. The gate is now under 40%, and falling from pass to pass.
 
 *(These ruts are from before stage 4. Shear as soil has it, not mu 0.8, makes them
-43.5, 51.7 and 128.1 mm for the shoes, and the belt 0, 3 and 6% shallower.)*
+43.5, 51.7 and 127.8 mm for the shoes, and the belt 0, 3 and 5% shallower.)*
 
 **Belt against shoe band: within 10%, after three changes to the belt.** As first
 built it cut 23, 26 and 11% too deep, and its rut did not settle as nodes were
@@ -346,11 +346,12 @@ the tensions matched the belt was 8, 4 and 2% too deep, still inside the gate.
 
 **Result (2026-12-23).** The column and pushed-track gates pass. The vehicle gate
 against the integral passes with one change to it. The belt against the shoe band
-**does not pass on loam and clay**.
+**passes the 10% on loam alone**. (Figures from here to the end of stage 4 were taken
+again on 2026-12-27, when the ground began to let go at 10 kPa: "Letting go" below.)
 
 *Column:* the curve to 2e-8, energy to round-off with pressure varying.
-*Pushed track:* 0.36% at worst at 5, 20 and 40% slip. At none, 0.26% against an
-integral that includes the soil's elastic give, and 3.9% against one without.
+*Pushed track:* 0.34% at worst at 5, 20 and 40% slip. At none, 0.50% against an
+integral that includes the soil's elastic give, and 3.1% against one without.
 Getting there took two fixes: the track's slope (section 2 above), and a shear
 damper that takes only the room its spring leaves under the limit. Before, a
 column starting to slide carried its load on the damper, and the nose lost 60% of
@@ -361,38 +362,58 @@ the slip asked for; the force that takes is the drawbar pull.
 
 | pull, kN, at slip | 0% | 5% | 20% | 40% |
 | --- | ---: | ---: | ---: | ---: |
-| loam, shoes | 0.7 | 13.0 | 35.7 | 47.0 |
-| loam, belt | 0.3 | 14.0 | 40.3 | 49.5 |
-| clay, shoes | 0.2 | 10.1 | 20.0 | 21.9 |
-| clay, belt | -0.4 | 11.6 | 22.4 | 24.6 |
-| sand, shoes | 0.4 | 11.4 | 30.9 | 40.3 |
-| sand, belt | -1.7 | 14.8 (3.5 cm cells) | 36.4 | 44.8 |
+| loam, shoes | 0.7 | 12.7 | 35.4 | 46.3 |
+| loam, belt | 0.2 | 13.2 | 38.2 | 48.8 |
+| clay, shoes | 0.1 | 9.9 | 19.8 | 21.6 |
+| clay, belt | -0.5 | 11.1 | 21.9 | 24.2 |
+| sand, shoes | 0.0 | 10.8 | 30.3 | 39.4 |
+| sand, belt | -1.1 | 11.5 | 34.4 | 44.0 |
 
 - **Against the integral.** The textbook gives the whole track one speed over the
   ground. A real pad face, 3 cm outside the pins, swings back as it comes down
   under a wheel and forward as it leaves. From 20% slip up the textbook integral is
   within 5% of the belt and 7% of the shoes, so it misses the 5% asked for on the
-  shoes in three cases of six. With each piece of track's own speed it is within 3.1% for both. The
+  shoes in three cases of six. With each piece of track's own speed it is within 2.7% for both. The
   gate is now 5% on that one and 10% on the textbook's, from 20% slip up, and 2% of
   the vehicle's weight on the first at any slip. Near none the textbook's says
   nothing: the swing is all the slip there is.
-- **Belt against shoes at 20% slip: +13% on loam, +12% on clay, +18% on sand.** The
+- **Belt against shoes at 20% slip: +8% on loam, +11% on clay, +14% on sand.** The
   belt's pull is too high. Shoes are flat plates and leave a washboard 2 to 3 mm
   high; the next pads meet its crests first, so their ground starts over about
   seven times a pass, and the smooth belt's five times. The shoes also sink 7 to
-  14% deeper. Halving the cells moves the shoes' pull by 0.3%, so it is not the
-  grid (on sand it moves the belt's up by 4%, and the gap to 22%). The build prints the miss and fails only past 15% (kept, 2026-12-24), on
-  sand past 20 (2026-12-26, when its `K` went from 10 mm to 25).
+  14% deeper. It is not the grid: on sand, halving the cells moves the shoes' pull by
+  0.5% and the belt's by 0.3%. The build prints a miss and fails only past 15% (kept,
+  2026-12-24).
+- **Letting go (2026-12-27).** Ground starts over once it is pressed by less than
+  10 kPa. Until then it was at nothing, and on sand at 5% slip the belt pulled 12.8 kN
+  on 5 cm cells and 14.8 on 3.5 or 2.5. The cells were not to blame: between its
+  first two road wheels the belt hovered within some 0.2 mm of the rut, and a cell let
+  go of for one step started over, while one touched by a few kPa kept all its shear.
+  A ripple of 3 to 24 um at the wheels, at the rate cells pass, decided which. No cell
+  got across on 5 cm, 29% did on 3.5 and 36% on 2.5, and it all showed under the second
+  wheel: 5.8, 7.9 and 8.1 kN of shear, against 0.2 of difference at most elsewhere.
+
+| belt on sand, 5% slip, kN; cells | 2.5 cm | 3.5 cm | 5 cm | 6 cm |
+| --- | ---: | ---: | ---: | ---: |
+| let go of at nothing | 14.8 | 14.8 | 12.8 | 12.3 |
+| at 4 kPa | 12.4 | 12.4 | 12.4 | 11.9 |
+| **at 10 kPa** | 11.6 | 11.6 | 11.5 | 11.1 |
+
+  At 20% slip 5 and 2.5 cm differ by 2.7% with 4 kPa and 0.3% with 10. **The 10 has no
+  source**: Mark chose it for that, and it costs the belt 5% of its pull on loam and
+  sand at 20% slip, 2% on clay, and the shoes 1 to 2%. Under a vehicle that presses
+  with less than 50 kPa in the mean it is a fifth of that, or a light one would find
+  nothing to pull on.
 - **The reset decides a lot.** With the shear kept between wheels:
 
 | pull at 20% slip, kN | loam | clay | sand |
 | --- | ---: | ---: | ---: |
-| shoes, starting over / kept | 35.7 / 54.2 | 20.0 / 23.8 | 30.9 / 45.8 |
-| belt, starting over / kept | 40.3 / 54.2 | 22.4 / 24.7 | 36.4 / 48.3 |
+| shoes, starting over / kept | 35.4 / 54.2 | 19.8 / 23.8 | 30.3 / 45.8 |
+| belt, starting over / kept | 38.2 / 54.2 | 21.9 / 24.7 | 34.4 / 48.3 |
 
   Kept, belt and shoes agree to 0, 4 and 5%.
-- **So does `K`.** Loam at 5, 10 and 25 mm gives the shoes 51.6, 46.8 and 35.7 kN,
-  and the belt 3, 6 and 13% more. 25 is the one with a source: "Soil parameters".
+- **So does `K`.** Loam at 5, 10 and 25 mm gives the shoes 50.8, 46.7 and 35.4 kN,
+  and the belt 2, 3 and 8% more. 25 is the one with a source: "Soil parameters".
 
 Of 17 deliberate breaks in the law, the map and the belt's harness, all were
 caught. Of three in the shoe band's harness one was not: the tow's work left out of
@@ -415,7 +436,7 @@ engine without the vehicle.
 *Time*, 30 m over rolling loam at 5 cm: 138 to 146 us a step on average against
 187.4. The worst step is 187 to 205 us of its own work, at most 6 in 42 682 over 187.4;
 filling several tiles at once did not turn out to need spreading. The worst 60 Hz
-frame is 15.3 of 16.7 ms by itself. Windows interrupting took it to 24 ms on this
+frame is 15.3 to 15.8 of 16.7 ms by itself. Windows interrupting took it to 24 ms on this
 desktop, so an engine should let the vehicle run a frame behind.
 
 *Restore* is exact to the last byte of the state, in the same vehicle or another, with
@@ -471,7 +492,7 @@ kinds of ground.
 - *Loam is supported by measurement.* Yu pulled a piece of rubber track over a sandy
   loam at 7.8, 13.3 and 21% moisture and 48 to 111 kPa, and fitted Janosi and
   Hanamoto's curve. Ours is at 15% and 58 kPa mean. It is rubber on soil, as an M113's
-  pads are. At 28.5 mm loam's pull at 20% slip is 5% lower for both tracks.
+  pads are. At 28.5 mm loam's pull at 20% slip is 5% lower for the belt and 6 for the shoes.
 - *Clay rests on tables only.* The first credits Wong's "Theory of Ground Vehicles"
   and Yong's "Vehicle Traction Mechanics", the second nobody. Neither book was opened.
 - *Snow's 40 is inside* the 25 to 50 mm that Altair quotes from Wong for fresh snow.
@@ -480,22 +501,14 @@ kinds of ground.
 
 | sand | 5% slip | 20% slip |
 | --- | ---: | ---: |
-| shoes, kN (at 10 mm) | 11.4 (22.0) | 30.9 (39.9) |
-| belt on 5 cm cells, kN (at 10 mm) | 12.8 (24.9) | 36.4 (43.7) |
-| belt over shoes, 5 cm cells | +12% | +18% |
-| belt over shoes, 2.5 cm cells | +36% | +22% |
+| shoes, kN (at 10 mm) | 10.8 (21.3) | 30.3 (39.2) |
+| belt, kN (at 10 mm) | 11.5 (23.0) | 34.4 (42.6) |
+| belt over shoes, 5 cm cells | +7% | +14% |
+| belt over shoes, 2.5 cm cells | +12% | +14% |
 
-  *The gap between belt and shoes* grew with `K`, as loam's does: the slower shear
+  *The gap between belt and shoes* grows with `K`, as loam's does: the slower shear
   builds, the more each start over costs, and the shoes start over more often. Loam
-  has the same `K` and 13%; sand has 5% even with the shear kept. The build allows
-  20% on sand instead of 15. The table's 18% is on the kind side: finer cells make
-  it 22.
-
-  *5 cm cells are too coarse for the belt on sand at 5% slip.* It pulls 12.8 kN on
-  them and 14.8 on 3.5 or 2.5, or on 5 at 1.5 m/s; the integral at its own speed is
-  off by 27% on the first and at most 1.2% on the others. The build runs that one
-  check on 3.5 cm. Loam and clay move by 2% at most. Why sand alone does is not known,
-  and a game on 5 cm cells has this error.
+  has the same `K` and 8%; sand has 5% even with the shear kept.
 
 | soil | n | kc (kN/m^(n+1)) | kphi (kN/m^(n+2)) | c (kPa) | phi (deg) | K (mm) | sinkage at 58 kPa |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
